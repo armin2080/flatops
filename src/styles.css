@@ -321,6 +321,41 @@ body {
   margin: 4px 0 12px;
 }
 
+/* Amount + copy button on one line. */
+.balance-amount-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 12px;
+}
+
+.balance-amount-row .balance-amount {
+  margin: 0;
+}
+
+.copy-btn {
+  flex-shrink: 0;
+  border: 1px solid var(--section-sep);
+  background: var(--bg);
+  color: var(--link);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.copy-btn--ok {
+  color: #1a7f37;
+  border-color: #1a7f37;
+}
+
+.copy-btn--fail {
+  color: var(--destructive);
+  border-color: var(--destructive);
+}
+
 .text-warn {
   color: #c77800;
 }
