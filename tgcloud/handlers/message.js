@@ -14,7 +14,7 @@ import {
 } from '../lib/security/auth.js';
 import { config, loadPublicSettings, loadSettings } from '../lib/security/config.js';
 import { processNewReceipt, processReceiptImage } from '../lib/receipts/process.js';
-import { currentBalance, removeReceipt } from '../lib/store/receipts.js';
+import { currentBalance, removeReceipt, loadReceiptView } from '../lib/store/receipts.js';
 import { recentReceipts, recentSettlements, participantNameMap } from '../lib/store/balance.js';
 import { getShoppingList, addShoppingItems } from '../lib/store/shopping.js';
 import { listChores, evaluateAndRemind } from '../lib/store/chores.js';
@@ -35,6 +35,7 @@ Commands:
 /list — view the shared shopping list
 /add <items> — add item(s) to the shopping list (comma-separated)
 /chores — view recurring chores and mark them done
+/receipt <id> — show every line of a receipt with its totals
 /remove <id> — permanently remove a receipt
 /cancel — cancel the current operation
 /whoami — your Telegram user id
@@ -111,6 +112,8 @@ async function handleCommand(message, chatId, from, tgId) {
       return handleChores(chatId, tgId);
     case '/remove':
       return handleRemove(chatId, tgId, arg);
+    case '/receipt':
+      return handleReceiptAudit(chatId, tgId, arg);
     case '/cancel':
       return handleCancel(chatId, tgId);
     case '/config':
@@ -313,6 +316,50 @@ async function handleAdd(chatId, tgId, arg) {
   } catch (e) {
     await api.sendMessage({ chat_id: chatId, text: `Could not add items: ${e && e.message ? e.message : e}` });
   }
+}
+
+async function handleReceiptAudit(chatId, tgId, arg) {
+  const p = await requireParticipant(tgId, chatId);
+  if (!p) return;
+  const id = Number(arg);
+  if (!Number.isFinite(id) || id <= 0) {
+    await api.sendMessage({ chat_id: chatId, text: 'Usage: /receipt <receipt-id>\n\nFind ids with /history.' });
+    return;
+  }
+
+  let view;
+  try {
+    view = await loadReceiptView(id);
+  } catch (err) {
+    await api.sendMessage({ chat_id: chatId, text: `Could not load receipt #${id}: ${err && err.message ? err.message : err}` });
+    return;
+  }
+
+  const lines = [`🧾 Receipt #${view.receipt.id} — ${view.receipt.store || 'unknown store'}`];
+
+  for (const it of view.items) {
+    const qty = it.quantity != null && it.quantity !== 1 ? ` ×${it.quantity}` : '';
+    lines.push(`${formatCents(it.lineTotalCents)}  ${it.originalName}${qty}`);
+  }
+  if (view.adjustments.length) {
+    lines.push('');
+    for (const a of view.adjustments) {
+      lines.push(`${formatCents(a.amountCents)}  [${a.kind}] ${a.label || ''}`.trimEnd());
+    }
+  }
+
+  lines.push('');
+  lines.push(`Items total:       ${formatCents(view.totals.itemsTotalCents)}`);
+  lines.push(`Adjustments:       ${formatCents(view.totals.adjustmentsTotalCents)}`);
+  lines.push(`Calculated:        ${formatCents(view.totals.calculatedTotalCents)}`);
+  lines.push(`Printed on paper:  ${formatCents(view.totals.printedTotalCents)}`);
+  lines.push(
+    view.totals.reconciled
+      ? '✅ Reconciles — safe to confirm.'
+      : `❌ Off by ${formatCents(view.totals.discrepancyCents)} — fix a line or use "Add difference as adjustment" in the app.`,
+  );
+
+  await api.sendMessage({ chat_id: chatId, text: lines.join('\n') });
 }
 
 async function handleChores(chatId, tgId) {
