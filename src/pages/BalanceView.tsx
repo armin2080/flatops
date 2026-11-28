@@ -2,8 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import type { BalanceViewPayload, HistoryPayload } from '../lib/types';
 import { getBalance, getHistory, createSettlement, removeReceipt } from '../lib/api';
 import { formatCents, parseCents } from '../lib/money';
-import { centsToPlainAmount } from '../lib/clipboard';
-import CopyButton from '../components/CopyButton';
 
 interface Props {
   onBack: () => void;
@@ -80,15 +78,7 @@ export default function BalanceView({ onBack, onOpenReceipt }: Props) {
                 ? `${balance.nameB} owes ${balance.nameA}`
                 : `${balance.nameA} owes ${balance.nameB}`}
           </div>
-          <div className="balance-amount-row">
-            <div className="balance-amount">{formatCents(Math.abs(b.netBalanceCents))}</div>
-            {b.netBalanceCents !== 0 && (
-              <CopyButton
-                value={centsToPlainAmount(b.netBalanceCents)}
-                title="Copy the amount to paste into your payment app"
-              />
-            )}
-          </div>
+          <div className="balance-amount">{formatCents(Math.abs(b.netBalanceCents))}</div>
 
           <div className="kv"><span>{balance.nameA} paid</span><strong>{formatCents(b.spentACents)}</strong></div>
           <div className="kv"><span>{balance.nameB} paid</span><strong>{formatCents(b.spentBCents)}</strong></div>

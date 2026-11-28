@@ -333,6 +333,38 @@ body {
   margin: 0;
 }
 
+/* Confirmation result layout */
+.page--result {
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
+
+.page--result .card--success {
+  max-width: none;
+  margin-bottom: 12px;
+}
+
+.settle-amount {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin-bottom: 6px;
+}
+
+.settle-sentence {
+  margin: 0 0 12px;
+  font-size: 15px;
+  line-height: 1.4;
+  /* Keep the sentence easy to select manually too. */
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.settle-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .copy-btn {
   flex-shrink: 0;
   border: 1px solid var(--section-sep);

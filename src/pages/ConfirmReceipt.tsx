@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { ReceiptView } from '../lib/types';
 import { confirmReceipt } from '../lib/api';
 import { formatCents } from '../lib/money';
+import { centsToPlainAmount } from '../lib/clipboard';
+import CopyButton from '../components/CopyButton';
 
 interface Props {
   view: ReceiptView;
@@ -11,6 +13,42 @@ interface Props {
   onEdit?: () => void;
   onHome: () => void;
   alreadyConfirmed?: boolean;
+}
+
+function formatShortDate(date: string | null): string {
+  if (!date) return '';
+  const d = new Date(`${date}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+/**
+ * The one line you need to settle this receipt with the other person:
+ * what they owe the payer, and for what.
+ *
+ * Returns null when there is nothing to settle (no second participant, or the
+ * other person's share is zero).
+ */
+function buildSettlementCopy(view: ReceiptView, nameA: string, nameB: string) {
+  const [a, b] = view.participants;
+  if (!a || !b) return null;
+
+  const payerIsA = view.receipt.payerId === a.id;
+  const payerName = payerIsA ? nameA : nameB;
+  const otherName = payerIsA ? nameB : nameA;
+  const otherShareCents = payerIsA ? view.totals.respB : view.totals.respA;
+
+  if (otherShareCents <= 0) return null;
+
+  const store = view.receipt.store || 'the shopping';
+  const date = formatShortDate(view.receipt.date);
+  const suffix = date ? ` (${date})` : '';
+
+  return {
+    amountCents: otherShareCents,
+    amountText: centsToPlainAmount(otherShareCents),
+    sentence: `${otherName} owes ${payerName} ${formatCents(otherShareCents)} for ${store}${suffix}`,
+  };
 }
 
 export default function ConfirmReceipt({ view, nameA, nameB, onBack, onEdit, onHome, alreadyConfirmed }: Props) {
@@ -43,14 +81,30 @@ export default function ConfirmReceipt({ view, nameA, nameB, onBack, onEdit, onH
         : net > 0
           ? `${nameB} owes ${nameA} ${formatCents(net)}`
           : `${nameA} owes ${nameB} ${formatCents(-net)}`;
+
+    const settlement = buildSettlementCopy(view, nameA, nameB);
+
     return (
-      <div className="center">
+      <div className="page page--result">
         <div className="card card--success">
           <div className="success-icon">✅</div>
           <h2>{done.alreadyConfirmed ? 'Already confirmed' : 'Receipt confirmed'}</h2>
           <p className="muted">{summary}</p>
-          <button className="btn btn--primary btn--block" onClick={onHome}>Done</button>
         </div>
+
+        {settlement && (
+          <section className="card card--settle">
+            <h3 className="card__title">To settle this receipt</h3>
+            <div className="settle-amount">{formatCents(settlement.amountCents)}</div>
+            <p className="settle-sentence">{settlement.sentence}</p>
+            <div className="settle-actions">
+              <CopyButton value={settlement.sentence} label="Copy text" title="Copy the settlement line" />
+              <CopyButton value={settlement.amountText} label="Copy amount" title="Copy just the amount" />
+            </div>
+          </section>
+        )}
+
+        <button className="btn btn--primary btn--block" onClick={onHome}>Done</button>
       </div>
     );
   }
