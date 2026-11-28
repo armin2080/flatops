@@ -45,11 +45,14 @@ phone photo / image file
 handlers/message.js  →  identify sender, dedupe, create pending receipt
         │
         ▼
-lib/receipts/process.js  →  download image, run OCR/vision provider
-        │
+lib/receipts/process.js  →  download image, run the extraction pipeline
+        │                    (1) vision pass: transcribe the receipt as text
+        │                    (2) text pass:   parse that text into JSON
+        │                    (3) repair pass: re-ask if the total is off
         ▼
 lib/receipts/validate.js →  normalise to cents, preserve German, translate,
-                             mark uncertainty, separate unit price / line total
+                             mark uncertainty, separate unit price / line total,
+                             drop VAT/payment lines, count Pfand once
         │
         ▼
 bot sends "Review receipt" button (web_app) →  Mini App
@@ -161,6 +164,18 @@ The setup code prevents a stranger who finds the bot from claiming it.
 npm test          # Vitest unit tests (financial + parsing logic)
 npm run build     # type-check + production build of the Mini App
 ```
+
+### Debugging an extraction
+
+`scripts/transcribe.mjs` reads `.env` and asks the configured vision model to
+transcribe a receipt image as plain text, so you can compare what the receipt
+actually says against what FlatOps extracted:
+
+```bash
+node scripts/transcribe.mjs receipt.jpg
+```
+
+It is a local developer tool only — nothing in `scripts/` is deployed.
 
 ## Deploy to Telegram Serverless
 

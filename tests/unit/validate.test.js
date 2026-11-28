@@ -130,6 +130,120 @@ describe('receipt metadata lines', () => {
   });
 });
 
+describe('quantity rows and VAT-class digits', () => {
+  it('never treats a count row as a product and attaches it forward (ALDI style)', () => {
+    // On ALDI receipts the count row appears ABOVE the product it belongs to.
+    const r = normalizeExtraction({
+      store: 'ALDI', total: '1,98',
+      items: [
+        { original: '2 x 0,99 €', english: '2 x 0.99', line_total: '1,98', quantity: '2' },
+        { original: 'KARTOFFELCHIPS GESALZE', english: 'Salted potato chips', line_total: '1,98' },
+      ],
+      adjustments: [],
+    });
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0].originalName).toBe('KARTOFFELCHIPS GESALZE');
+    expect(r.items[0].quantity).toBe(2);
+  });
+
+  it('attaches a weighed row to the product whose total it matches', () => {
+    const r = normalizeExtraction({
+      store: 'ALDI', total: '3,20',
+      items: [
+        { original: 'KARTOFFELCHIPS GESALZE', english: 'Chips', line_total: '1,98' },
+        { original: '0,946 kg x 1,29 €/kg', english: '', line_total: '1,22' },
+        { original: 'BANANEN', english: 'Bananas', line_total: '1,22' },
+      ],
+      adjustments: [],
+    });
+    expect(r.items).toHaveLength(2);
+    const bananas = r.items.find((i) => i.originalName === 'BANANEN');
+    expect(bananas.quantity).toBeCloseTo(0.946, 3);
+    expect(bananas.lineTotalCents).toBe(122);
+    // The chips must NOT be corrupted by the wheat row.
+    expect(r.items.find((i) => i.originalName === 'KARTOFFELCHIPS GESALZE').lineTotalCents).toBe(198);
+  });
+
+  it('drops a count row that contradicts both neighbours instead of corrupting one', () => {
+    const r = normalizeExtraction({
+      store: 'X', total: '9,49',
+      items: [
+        { original: 'HÄHN. BRU.-F.TEILS-QS', english: 'Chicken', line_total: '8,49' },
+        { original: '2 x 0,89 €', english: '', line_total: '1,78' },
+        { original: 'EIER', english: 'Eggs', line_total: '2,49' },
+      ],
+      adjustments: [],
+    });
+    expect(r.items.map((i) => i.originalName)).toEqual(['HÄHN. BRU.-F.TEILS-QS', 'EIER']);
+    expect(r.items[0].lineTotalCents).toBe(849); // untouched
+  });
+
+  it('resets a quantity that contradicts the printed total (VAT class digit)', () => {
+    const r = normalizeExtraction({
+      store: 'ALDI', total: '0,99',
+      items: [{ original: 'COCA COLA', english: 'Cola', quantity: '2', unit_price: '0,99', line_total: '0,99' }],
+      adjustments: [],
+    });
+    expect(r.items[0].quantity).toBe(1);
+  });
+
+  it('separates a count glued onto the product name', () => {
+    const r = normalizeExtraction({
+      store: 'ALDI', total: '2,58',
+      items: [{ original: 'ZWIEBELN ROT 2 x 1,29 €', english: 'Red onions', line_total: '2,58' }],
+      adjustments: [],
+    });
+    expect(r.items[0].originalName).toBe('ZWIEBELN ROT');
+    expect(r.items[0].quantity).toBe(2);
+    expect(r.items[0].unitPriceCents).toBe(129);
+  });
+
+  it('reconciles the real ALDI receipt structure to its printed total', () => {
+    // Mirrors the actual receipt: count rows above their products, one Pfand.
+    const r = normalizeExtraction({
+      store: 'ALDI', date: '2026-11-23', total: '48,23',
+      items: [
+        { original: '2 x 0,99 €', english: '', line_total: '1,98' },
+        { original: 'KARTOFFELCHIPS GESALZE', english: 'Chips', line_total: '1,98' },
+        { original: '0,946 kg x 1,29 €/kg', english: '', line_total: '1,22' },
+        { original: 'BANANEN', english: 'Bananas', line_total: '1,22' },
+        { original: 'CHAMPIGNONS WEISS 400G', english: 'Mushrooms', line_total: '1,99' },
+        { original: 'KIDNEY-BOHNEN', english: 'Kidney beans', line_total: '0,69' },
+        { original: 'PESTO ROSSO 190G', english: 'Pesto', line_total: '0,99' },
+        { original: 'ZWIEBELN ROT', english: 'Red onions', line_total: '1,29' },
+        { original: '2 x 1,29 €', english: '', line_total: '2,58' },
+        { original: 'GEFLÜGEL-AUFSCHNITT -Q', english: 'Poultry cold cuts', line_total: '2,58' },
+        { original: 'GUTFRIED GEFL./HÄHN. F', english: 'Poultry', line_total: '3,69' },
+        { original: 'RINDERHACKFLEI. XXL -', english: 'Minced beef', line_total: '8,79' },
+        { original: 'HÄHN.-SCHNITTE, PAN. 4', english: 'Chicken schnitzel', line_total: '2,99' },
+        { original: 'HÄHN. BRU.-F.TEILS-QS', english: 'Chicken breast', line_total: '8,49' },
+        { original: '2 x 0,89 €', english: '', line_total: '1,78' },
+        { original: 'BUTTERTOAST', english: 'Butter toast', line_total: '1,78' },
+        { original: '2 x 0,85 €', english: '', line_total: '1,70' },
+        { original: 'FETTARME MILCH, 1,5%', english: 'Low-fat milk', line_total: '1,70' },
+        { original: 'COCA COLA', english: 'Cola', line_total: '0,99' },
+        { original: 'PFANDWERT', english: 'Deposit', line_total: '0,25' },
+        { original: 'SPEKULATIUSCREME', english: 'Speculoos spread', line_total: '1,99' },
+        { original: 'MOZZARELLA GERIEBEN', english: 'Grated mozzarella', line_total: '1,79' },
+        { original: 'MOZZARELLA 125G', english: 'Mozzarella', line_total: '0,89' },
+        { original: 'GOUDA JUNG, 250G', english: 'Young gouda', line_total: '1,65' },
+        { original: 'EIER AUS BÖDENHALT, 10', english: 'Eggs (10)', line_total: '2,49' },
+        { original: 'ZU ZAHLEN', english: 'To pay', line_total: '48,23' },
+      ],
+      adjustments: [{ kind: 'discount', label: 'MWST 7,00%', amount: '0,65' }],
+    });
+
+    const itemSum = r.items.reduce((s, i) => s + i.lineTotalCents, 0);
+    const adjSum = r.adjustments.reduce((s, a) => s + a.amountCents, 0);
+    expect(r.totalCents).toBe(4823);
+    expect(itemSum + adjSum).toBe(4823);
+    expect(r.items).toHaveLength(19);
+    expect(r.adjustments).toHaveLength(1);
+    expect(r.adjustments[0].kind).toBe('pfand');
+    expect(r.adjustments[0].amountCents).toBe(25);
+  });
+});
+
 describe('tax and Pfand handling in extraction', () => {
   it('ignores MWST lines instead of counting them as discounts', () => {
     const r = normalizeExtraction({

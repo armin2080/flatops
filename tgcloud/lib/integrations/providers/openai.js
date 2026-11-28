@@ -109,3 +109,14 @@ export async function extractReceiptText(fetchImpl, settings, imageBase64, mimeT
 
   return callChatCompletion(fetchImpl, { apiKey, model, baseUrl, messages, includeJsonMode: true });
 }
+
+/**
+ * Generic chat completion for the two-stage pipeline. Sends a caller-supplied
+ * messages array (which may or may not contain an image part).
+ */
+export async function completeChat(fetchImpl, settings, { messages, jsonMode = false, maxTokens = null }) {
+  const apiKey = settings.aiApiKey;
+  const model = settings.aiModel || 'gpt-4o-mini';
+  const baseUrl = (settings.aiBaseUrl || OPENAI_DEFAULT_BASE_URL).replace(/\/+$/, '');
+  return callChatCompletion(fetchImpl, { apiKey, model, baseUrl, messages, includeJsonMode: jsonMode, maxTokens });
+}

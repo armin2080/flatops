@@ -40,3 +40,18 @@ export async function extractReceiptText(fetchImpl, settings, imageBase64, mimeT
   // receipt's JSON still fits.
   return callChatCompletion(fetchImpl, { apiKey, model, baseUrl, messages, includeJsonMode: false, maxTokens: 1000 });
 }
+
+/**
+ * Generic chat completion for the two-stage pipeline.
+ */
+export async function completeChat(fetchImpl, settings, { messages, jsonMode = false, maxTokens = null }) {
+  const apiKey = settings.aiApiKey;
+  if (!apiKey) {
+    throw new Error('No AI provider key configured. Use /setkey from the admin account.');
+  }
+  const model = settings.aiModel || 'qwen/qwen3.8-27b';
+  const baseUrl = (settings.aiBaseUrl || GROQ_DEFAULT_BASE_URL).replace(/\/+$/, '');
+  return callChatCompletion(fetchImpl, {
+    apiKey, model, baseUrl, messages, includeJsonMode: jsonMode, maxTokens: maxTokens || 1000,
+  });
+}

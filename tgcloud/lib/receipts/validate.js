@@ -45,50 +45,186 @@ function normalizeUnit(value) {
   return u;
 }
 
-// German receipts often print a product name on one line and its count on the
-// next, indented line — e.g. "Vollkornbrot" then "2 x 1,79". A vision model may
-// emit that count line as a separate item with no product name. Detect and merge
-// it back into the preceding item.
-const QUANTITY_CONTINUATION_RE = /^\s*(\d+)\s*[x×·*]\s*(\d*[.,]?\d*)?\s*(?:€|EUR)?\s*$/i;
+// German receipts print a product name on one row and its quantity/weight on an
+// adjacent row: "2 x 0,99 €", "2x 1,79", "0,946 kg x 1,29 €/kg", "2 Stk x 0,89".
+// A model may emit that row as a separate "item". Detect it so it is never
+// confused with a real product.
+const QUANTITY_CONTINUATION_RE = new RegExp(
+  '^\\s*(\\d+(?:[.,]\\d+)?)\\s*' +           // amount: 2 or 0,946
+  '(?:[a-zA-ZäöüÄÖÜß]+\\s*)?' +              // optional unit word: kg / g / l / Stk
+  '[x×·*]\\s*' +                             // the multiplier sign
+  '(\\d+(?:[.,]\\d+)?)?\\s*' +               // optional unit price
+  '(?:€|EUR)?\\s*' +                         // optional currency
+  '(?:/\\s*(?:kg|g|l|ml|stk|st)\\.?)?\\s*$', // optional "/kg"
+  'i',
+);
 
 function parseQuantityContinuation(name) {
   if (typeof name !== 'string') return null;
   const m = name.trim().match(QUANTITY_CONTINUATION_RE);
   if (!m) return null;
-  const quantity = parseInt(m[1], 10);
+  const quantity = parseFloat(String(m[1]).replace(',', '.'));
   if (!Number.isFinite(quantity)) return null;
   const unitPriceCents = m[2] ? parseMoneyToCents(m[2]) : null;
   return { quantity, unitPriceCents };
 }
 
 /**
- * Merge "count continuation" lines into the item above them.
+ * Handle "count continuation" lines — quantity/weight rows such as "2 x 0,99 €"
+ * or "0,946 kg x 1,29 €/kg".
+ *
+ * These lines are INFORMATIONAL: the product row's own printed total already
+ * includes them. Merging them blindly is dangerous because German receipts put
+ * them either ABOVE or BELOW the product they belong to (ALDI prints them above),
+ * so a naive "attach to the previous item" corrupts a correct line total — this
+ * was a real source of large errors.
+ *
+ * Safe rule: attach the count line to a neighbour only when the arithmetic
+ * matches that neighbour's printed total (quantity × unit price == total). If no
+ * neighbour matches, drop the line — dropping never changes the total.
  */
 function mergeQuantityContinuations(items, warnings) {
-  const merged = [];
-  for (const it of items) {
+  const out = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
     const cont = parseQuantityContinuation(it.originalName);
-    if (cont && merged.length > 0) {
-      const prev = merged[merged.length - 1];
-      if (prev.quantity == null) prev.quantity = cont.quantity;
-      if (prev.unitPriceCents == null && cont.unitPriceCents != null) {
-        prev.unitPriceCents = cont.unitPriceCents;
-      }
-      if (prev.lineTotalCents === 0) {
-        if (Number.isInteger(prev.quantity) && prev.unitPriceCents != null) {
-          prev.lineTotalCents = prev.quantity * prev.unitPriceCents;
-        } else if (it.lineTotalCents > 0) {
-          prev.lineTotalCents = it.lineTotalCents;
-        }
-      }
-      if (cont.quantity > 1) {
-        warnings.push(`Merged a "x${cont.quantity}" count line into "${prev.originalName}".`);
-      }
+
+    if (!cont) {
+      out.push(it);
       continue;
     }
-    merged.push(it);
+
+    const prev = out[out.length - 1];
+    const next = items[i + 1];
+
+    // Rank a candidate neighbour: 3 = has no total and needs the data,
+    // 2 = the arithmetic agrees with its printed total, 1 = quantity only (no
+    // monetary effect), -1 = contradicts it.
+    const score = (cand) => {
+      if (!cand) return -1;
+      if (cand.lineTotalCents === 0) return 3;
+      if (cont.unitPriceCents != null) {
+        const expected = Math.round(cont.quantity * cont.unitPriceCents);
+        return Math.abs(expected - cand.lineTotalCents) <= 1 ? 2 : -1;
+      }
+      return 1;
+    };
+
+    const prevScore = score(prev);
+    const nextScore = score(next);
+    const target = prevScore >= nextScore && prevScore > 0 ? prev : nextScore > 0 ? next : null;
+
+    if (target) {
+      if (target.quantity == null) target.quantity = cont.quantity;
+      if (target.unitPriceCents == null && cont.unitPriceCents != null) {
+        target.unitPriceCents = cont.unitPriceCents;
+      }
+      if (target.lineTotalCents === 0) {
+        if (cont.unitPriceCents != null) {
+          target.lineTotalCents = Math.round(cont.quantity * cont.unitPriceCents);
+        } else if (it.lineTotalCents > 0) {
+          target.lineTotalCents = it.lineTotalCents;
+        }
+      }
+      warnings.push(`Attached a count line ("${it.originalName.trim()}") to "${target.originalName}".`);
+    } else {
+      warnings.push(`Ignored a quantity line ("${it.originalName.trim()}") — it is already included in a product total.`);
+    }
+    // The count line itself is never a product.
   }
-  return merged;
+
+  return out;
+}
+
+// A count row glued onto the end of a product name, e.g.
+// "ZWIEBELN ROT 2 x 0,29 €".
+const EMBEDDED_COUNT_RE = new RegExp(
+  '^(.*?)\\s+' +
+  '(\\d+(?:[.,]\\d+)?)\\s*' +
+  '(?:[a-zA-ZäöüÄÖÜß]+\\s*)?' +
+  '[x×·*]\\s*' +
+  '(\\d+(?:[.,]\\d+)?)\\s*' +
+  '(?:€|EUR)?\\s*$',
+  'i',
+);
+
+/**
+ * Split a product name that has a count row glued onto its end, but only when
+ * the arithmetic agrees with the printed total (so a product genuinely named
+ * with numbers is left alone).
+ */
+function splitEmbeddedCount(items, warnings) {
+  for (const it of items) {
+    if (typeof it.originalName !== 'string') continue;
+    const m = it.originalName.match(EMBEDDED_COUNT_RE);
+    if (!m) continue;
+
+    const name = m[1].trim();
+    const qty = parseFloat(String(m[2]).replace(',', '.'));
+    const price = parseMoneyToCents(m[3]);
+    if (!name || !Number.isFinite(qty) || price == null) continue;
+    if (Math.abs(Math.round(qty * price) - it.lineTotalCents) > 1) continue;
+
+    it.originalName = name;
+    it.quantity = qty;
+    it.unitPriceCents = price;
+    warnings.push(`Separated a count from the product name: "${name}" ×${qty}.`);
+  }
+  return items;
+}
+
+// Product names that still carry the printed price/quantity columns, e.g.
+// "KARTOFFELCHIPS GESALZE 1,98 € 1" or "BANANEN 1,22". Strip those columns so the
+// name is a name. The trailing single digit is the VAT class.
+const TRAILING_COLUMNS_RE = /^(.*?)\s+\d+[.,]\d{2}\s*€?\s*[12]?$/;
+
+function stripTrailingColumns(items) {
+  for (const it of items) {
+    if (typeof it.originalName !== 'string') continue;
+    const m = it.originalName.match(TRAILING_COLUMNS_RE);
+    if (m && m[1] && m[1].trim().length >= 2) {
+      it.originalName = m[1].trim();
+    }
+  }
+  return items;
+}
+
+/**
+ * Keep quantity/unit price internally consistent with the printed total. Only
+ * affects display metadata — never the money, because lineTotalCents is always
+ * copied verbatim.
+ */
+function alignUnitPriceWithTotal(items) {
+  for (const it of items) {
+    if (it.quantity == null || it.quantity <= 0) continue;
+    if (!Number.isInteger(it.quantity)) continue; // weighed goods: leave as printed
+    if (it.unitPriceCents == null) continue;
+    const expected = Math.round(it.quantity * it.unitPriceCents);
+    if (Math.abs(expected - it.lineTotalCents) > 2) {
+      it.unitPriceCents = Math.round(it.lineTotalCents / it.quantity);
+    }
+  }
+  return items;
+}
+
+/**
+ * Guard against a quantity that contradicts the printed total: if an item claims
+ * a multiplier but its total equals the unit price, the "quantity" was almost
+ * certainly the trailing VAT-class digit. Reset it to 1.
+ */
+function fixQuantityAgainstTotal(items, warnings) {
+  for (const it of items) {
+    if (
+      it.quantity != null && it.quantity > 1 &&
+      it.unitPriceCents != null && it.unitPriceCents > 0 &&
+      it.lineTotalCents === it.unitPriceCents
+    ) {
+      warnings.push(`"${it.originalName}": reset quantity to 1 (total equals the unit price).`);
+      it.quantity = 1;
+    }
+  }
+  return items;
 }
 
 /**
@@ -245,8 +381,14 @@ export function normalizeExtraction(raw) {
     });
   }
 
-  // Re-attach indented count lines (e.g. "2 x 1,79") to the item above.
+  // Neutralise quantity/weight rows (never products), split counts glued onto
+  // product names, strip printed price columns, then reject a quantity that
+  // contradicts the printed total.
   items = mergeQuantityContinuations(items, warnings);
+  items = splitEmbeddedCount(items, warnings);
+  items = stripTrailingColumns(items);
+  items = fixQuantityAgainstTotal(items, warnings);
+  items = alignUnitPriceWithTotal(items);
 
   const rawAdjustments = Array.isArray(raw.adjustments)
     ? raw.adjustments

@@ -131,7 +131,17 @@ export async function processReceiptImage(receiptId, providedBytes, mimeType) {
         calculatedTotalCents: calc,
         discrepancyCents: disc,
         semanticFingerprint: semFp,
-        rawExtraction: extraction,
+        // Persist the structured result only. The raw transcription is used
+        // transiently to build the receipt and is NOT retained (minimise stored
+        // receipt contents).
+        rawExtraction: {
+          store: extraction.store,
+          date: extraction.date,
+          currency: extraction.currency,
+          totalCents: extraction.totalCents,
+          itemCount: extraction.items.length,
+          adjustmentCount: extraction.adjustments.length,
+        },
         warnings: extraction.warnings,
         status: 'awaiting_review',
         processedAt: now(),

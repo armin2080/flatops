@@ -39,8 +39,17 @@ and https://blogfork.telegram.org/bots/serverless.
 - `tgcloud/lib/store/` — DB access (imports `sdk`); wires pure logic to SQLite.
 - `tgcloud/lib/security/` — identity/authorization and settings/secrets.
 - `tgcloud/lib/integrations/` — AI provider adapters. Add a new provider in
-  `providers/` and register it in `ocr.js`'s `PROVIDERS` map; never change
-  receipt processing to change a provider.
+  `providers/` and register it in `ocr.js`'s `CHAT` map; never change receipt
+  processing to change a provider.
+- **Receipt extraction is two-stage** (`integrations/ocr.js`): a vision pass
+  transcribes the receipt to plain text, then a text pass parses that into JSON,
+  then a repair pass re-asks when the totals don't reconcile. Do not collapse this
+  back into one "image → JSON" call: that shape is what caused VAT lines to be
+  counted as discounts, quantity rows to be attached to the wrong product, and
+  line totals to be recomputed instead of copied.
+- `receipts/validate.js` enforces receipt-format invariants (ignore VAT/payment
+  metadata, count Pfand once, never treat a count row as a product, don't read the
+  trailing VAT-class digit as a quantity). Add a test for every new invariant.
 - `tgcloud/handlers/` and `tgcloud/endpoints/` — thin; call into `lib/`.
 
 ## Financial rules

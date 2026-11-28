@@ -1,65 +1,126 @@
-// prompt.js — the system/user prompts for receipt extraction. The model is
-// instructed to return ONLY JSON, in a fixed schema, following the recognition
-// rules required by FlatOps.
+// prompt.js — prompts for the two-stage receipt pipeline.
+//
+// Stage 1 (vision): transcribe the receipt as plain text, exactly as printed.
+// Stage 2 (text):   convert that transcription into structured JSON.
+//
+// Splitting the job is markedly more reliable than asking a vision model to
+// produce correct JSON and correct arithmetic in a single pass: transcription is
+// a simple reading task, and parsing text is a task language models do well.
 
 import { CATEGORIES } from '../analytics/categories.js';
 
 const CATEGORY_LIST = CATEGORIES.map((c) => `"${c.id}" (${c.label})`).join(', ');
 
-const SYSTEM_PROMPT = `You are a precise German supermarket receipt extraction engine.
+export const TRANSCRIBE_PROMPT = `Transcribe this German supermarket receipt EXACTLY as printed, line by line.
 
-Read the receipt image and return a single JSON object — nothing else. No prose, no markdown fences, no reasoning or chain-of-thought. Output the JSON directly as your entire response.
+Rules:
+- Output PLAIN TEXT only. One printed row per line, in the original order.
+- Copy every character as printed, including dots, commas and asterisks.
+- Include quantity lines exactly where they appear, on their own line (e.g. "2 x 0,99 €" or "0,946 kg x 1,29 €/kg").
+- Include the trailing totals block (ZU ZAHLEN, SUMME, GESAMT, MWST, etc.).
+- Include the store name and the date if printed.
+- Do NOT summarise, translate, reorder, or add commentary.
+- Do NOT invent lines. Write [?] for anything unreadable.
+- No markdown, no code fences.`;
 
-Follow these rules strictly:
-1. Preserve the ORIGINAL German product description exactly as printed in "original". Never replace it with a translation.
-2. Provide a SHORT, natural English translation in "english" (2-4 words, not a word-for-word literal).
-3. Extract quantity and unit separately (e.g. quantity "0.5", unit "kg").
-4. Distinguish "unit_price" (price per single unit) from "line_total" (total charged for this line). "line_total" MUST be the amount actually printed for that line — copy it verbatim and NEVER calculate it by multiplying quantity × unit price, because receipts apply offers and weighed goods.
-5. Keep every printed line as its own item. Do NOT merge identical-looking products.
-6. Report money as strings exactly as printed, using a decimal comma where the receipt uses one (e.g. "2,49"). Do not convert to another format.
-7. Set "confidence" from 0.0 to 1.0 for each item. Use a low value (e.g. 0.3) for anything you are unsure about, and null only if you have no signal at all.
-8. Do NOT invent products, quantities, prices, or dates. If something is unreadable, omit it or mark it with low confidence.
-9. NEVER output tax, total, or payment lines as items or adjustments. Explicitly ignore: MWST, MwSt, Mehrwertsteuer, USt, Netto, Brutto, Summe, Gesamt, Zwischensumme, "Zu zahlen", Gegeben, Rückgeld, Wechselgeld, BAR, EC-Karte, Kartenzahlung, Visa, Mastercard, Trinkgeld, Treuepunkte, "Sie sparen". These are receipt metadata, not purchases or discounts.
-10. Report a Pfand (deposit) amount EXACTLY ONCE, with kind "pfand". A positive amount means a deposit charged on bottles you bought; a negative amount means a refund for bottles returned. Never output the same deposit twice and never repeat it as a product.
-11. Treat real price reductions (Rabatt, Gutschein, "2 für", special offers) as adjustments with kind "discount" and a NEGATIVE amount. Do not treat them as products.
-12. Use "total" for the receipt's printed grand total.
-13. For each item, set "category" to exactly ONE of these ids (pick the best fit): ${CATEGORY_LIST}. If genuinely unsure, use "other".
-14. German receipts often print the product name on one line and the count on the NEXT, indented line (e.g. "Vollkornbrot" then "2 x 1,79"). Treat that as ONE item: use the product name as "original", the multiplier as "quantity" (2), and the unit amount as "unit_price" (1,79). For "line_total": if the receipt prints a total for that item, copy it verbatim; only multiply quantity × unit_price when no total is printed. NEVER emit the indented count line as a separate item.
-15. Be as concise as possible while remaining complete: this must fit in a small output budget, so do not repeat words or add commentary.
+/**
+ * Stage 1 messages: the image plus the transcription instruction.
+ */
+export function buildTranscribeMessages(imageBase64, mimeType) {
+  return [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: TRANSCRIBE_PROMPT },
+        { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+      ],
+    },
+  ];
+}
 
-Return JSON with exactly this shape:
+const PARSE_SYSTEM_PROMPT = `You convert a transcribed German supermarket receipt into JSON.
+
+Return ONE JSON object — nothing else. No prose, no markdown, no reasoning.
+
+Interpretation rules:
+1. "original" = the German product description exactly as printed. Never translate it.
+2. "english" = a SHORT natural English translation (2-4 words).
+3. "line_total" = the total printed on that product row, copied verbatim. NEVER compute it by multiplying, because receipts apply offers and weighed goods.
+4. A trailing single digit at the end of a product row (e.g. "KARTOFFELCHIPS GESALZE 1,98 1") is the VAT class (1 = 7%, 2 = 19%), NOT a quantity. Never treat it as a quantity.
+5. A quantity/weight line such as "2 x 0,99 €" or "0,946 kg x 1,29 €/kg" may appear immediately BEFORE or AFTER the product row it belongs to. It is INFORMATIONAL: the product row's own printed total already includes it. Use it only to fill "quantity"/"unit_price" of that product; never create a separate item from it and never add it to the total.
+6. If the same product appears on several rows, keep each row as its own item. Do not merge them.
+7. Money is a string exactly as printed with a decimal comma (e.g. "1,98").
+8. "confidence" 0.0-1.0 per item; low (0.3) when unsure.
+9. NEVER output tax/total/payment lines as items or adjustments: MWST, MwSt, Mehrwertsteuer, USt, Netto, Brutto, Summe, Gesamt, Zwischensumme, "Zu zahlen", Gegeben, Rückgeld, Wechselgeld, BAR, EC-Karte, Kartenzahlung, Visa, Mastercard, girocard, Genehmigungs-Nr, Terminal-ID, Trinkgeld, Treuepunkte, "Sie sparen". These are receipt metadata.
+10. Pfand (deposit) is reported EXACTLY ONCE in "adjustments" with kind "pfand". Positive = deposit charged on bottles bought; negative = refund for bottles returned.
+11. Real price reductions (Rabatt, Gutschein, "2 für", special offers) are adjustments with kind "discount" and a NEGATIVE amount.
+12. "total" = the printed grand total (the "ZU ZAHLEN" / "SUMME" amount).
+13. "category" = exactly one of: ${CATEGORY_LIST}. Use "other" if unsure.
+14. Be concise: fit within a small output budget.
+
+Output shape:
 {
   "store": string,
   "date": "YYYY-MM-DD" or null,
   "currency": "EUR",
   "total": string,
   "items": [
-    {
-      "original": string,
-      "english": string,
-      "quantity": string | null,
-      "unit": string | null,
-      "unit_price": string | null,
-      "line_total": string,
-      "category": string,
-      "confidence": number
-    }
+    { "original": string, "english": string, "quantity": string|null, "unit": string|null,
+      "unit_price": string|null, "line_total": string, "category": string, "confidence": number }
   ],
-  "adjustments": [
-    { "kind": "discount" | "pfand" | "refund", "label": string, "amount": string }
-  ]
+  "adjustments": [ { "kind": "discount"|"pfand"|"refund", "label": string, "amount": string } ]
 }`;
 
 /**
- * Build the extraction messages. An optional `extraInstruction` is appended to
- * the user text (used by the repair retry to demand strict JSON).
+ * Stage 2 messages: parse the transcription. No image is sent.
+ *
+ * @param {string} transcription raw receipt text from stage 1.
+ * @param {string} [extra] optional corrective instruction (repair passes).
  */
+export function buildParseMessages(transcription, extra) {
+  const text = `Receipt transcription:\n"""\n${transcription}\n"""\n\n${
+    extra ? `IMPORTANT: ${extra}\n\n` : ''
+  }Return the JSON object now.`;
+  return [
+    { role: 'system', content: PARSE_SYSTEM_PROMPT },
+    { role: 'user', content: [{ type: 'text', text }] },
+  ];
+}
+
+/**
+ * Legacy single-shot messages (image -> JSON), retained as a fallback for
+ * models where the two-stage path is unavailable.
+ */
+const LEGACY_SYSTEM_PROMPT = `You are a precise German supermarket receipt extraction engine.
+
+Read the receipt image and return a single JSON object — nothing else. No prose, no markdown fences, no reasoning. Output the JSON directly.
+
+Rules:
+1. "original" = the German product description exactly as printed; never translate it.
+2. "english" = a SHORT natural English translation (2-4 words).
+3. "line_total" = the total printed on that row, copied verbatim; never compute it.
+4. A trailing digit at the end of a product row is the VAT class, not a quantity.
+5. Quantity lines ("2 x 0,99 €", "0,946 kg x 1,29") are informational and belong to the product next to them; never emit them as separate items.
+6. Money uses a decimal comma, e.g. "1,98".
+7. Never invent data.
+8. NEVER output MWST/Netto/Brutto/Summe/Zu zahlen/Gegeben/Rückgeld/EC-Karte/payment lines as items or adjustments.
+9. Pfand is reported exactly once, in "adjustments", kind "pfand".
+10. Discounts are adjustments with kind "discount" and a negative amount.
+11. "total" = the printed grand total.
+12. "category" = one of: ${CATEGORY_LIST}.
+
+Shape:
+{ "store": string, "date": "YYYY-MM-DD"|null, "currency": "EUR", "total": string,
+  "items": [ { "original": string, "english": string, "quantity": string|null, "unit": string|null,
+               "unit_price": string|null, "line_total": string, "category": string, "confidence": number } ],
+  "adjustments": [ { "kind": string, "label": string, "amount": string } ] }`;
+
 export function buildExtractionMessages(extraInstruction) {
   const text = extraInstruction
     ? `Extract this supermarket receipt into the JSON structure described.\n\n${extraInstruction}`
     : 'Extract this supermarket receipt into the JSON structure described.';
   return [
-    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'system', content: LEGACY_SYSTEM_PROMPT },
     { role: 'user', content: [{ type: 'text', text }] },
   ];
 }
