@@ -103,6 +103,52 @@ export function inferAdjustmentKind(kind, label, amountCents) {
   return 'other';
 }
 
+// Informational lines printed at the bottom of a German receipt: VAT breakdown,
+// totals, and payment details. These are NEVER products and NEVER discounts —
+// counting them is what makes a receipt fail to reconcile.
+const NON_CHARGE_RE = /^\s*(mwst|mehrwertsteuer|ust\.?|umsatzsteuer|vat|tax|steuer|netto|brutto|summe|gesamt(betrag)?|zwischensumme|zu\s*zahlen|gegeben|r(ü|ue)ckgeld|wechselgeld|bar(betrag)?|ec[-\s]?karte|kartenzahlung|karten[-\s]?zahlung|girocard|visa|mastercard|zahlung|trinkgeld|treuepunkte?|punktestand|sie\s*sparen|ersparnis|rabatt\s*gesamtzahl)/i;
+
+// Deposit lines. They are real money (deposit paid on bottles you bought, or
+// refunded when you return them) — but must be counted exactly ONCE.
+// Match on a word START only: receipts print compounds like "PFANDWERT".
+const PFAND_RE = /\b(pfand|leergut|einweg|mehrweg)/i;
+
+/**
+ * True when a line is receipt metadata (VAT/total/payment), not a real charge.
+ */
+export function isNonChargeLine(name) {
+  return typeof name === 'string' && NON_CHARGE_RE.test(name);
+}
+
+/**
+ * True when a line describes a Pfand (deposit) amount.
+ */
+export function isPfandLine(name) {
+  return typeof name === 'string' && PFAND_RE.test(name);
+}
+
+/**
+ * Collapse duplicate Pfand adjustments. Receipts sometimes repeat the deposit
+ * amount, and vision models frequently emit it twice (once as a product line and
+ * once as an adjustment), which throws the total off.
+ */
+function dedupePfand(adjustments, warnings) {
+  const seen = new Set();
+  const out = [];
+  for (const a of adjustments) {
+    if (a.kind === 'pfand') {
+      const key = `${a.amountCents}`;
+      if (seen.has(key)) {
+        warnings.push(`Removed a duplicate Pfand entry (${a.amountCents} cents).`);
+        continue;
+      }
+      seen.add(key);
+    }
+    out.push(a);
+  }
+  return out;
+}
+
 function normalizeDate(value) {
   if (typeof value !== 'string') return '';
   const s = value.trim();
@@ -142,6 +188,7 @@ export function normalizeExtraction(raw) {
   const rawItems = Array.isArray(raw.items) ? raw.items : Array.isArray(raw.products) ? raw.products : [];
 
   let items = [];
+  const pfandFromItems = [];
   for (let i = 0; i < rawItems.length; i++) {
     const it = rawItems[i] || {};
     const original = (typeof it.original === 'string' && it.original.trim()) ||
@@ -152,6 +199,13 @@ export function normalizeExtraction(raw) {
       warnings.push(`Line ${i + 1} could not be read (no product name).`);
       continue;
     }
+
+    // VAT / total / payment lines are receipt metadata, not purchases.
+    if (isNonChargeLine(original)) {
+      warnings.push(`Ignored receipt metadata line "${original}".`);
+      continue;
+    }
+
     const english = (typeof it.english === 'string' && it.english.trim()) ||
       (typeof it.translation === 'string' && it.translation.trim()) || '';
 
@@ -161,6 +215,15 @@ export function normalizeExtraction(raw) {
     const unit = normalizeUnit(it.unit);
     const confidence = normalizeConfidence(it.confidence);
     const isUncertain = confidence === null || confidence < 0.6;
+
+    // A deposit is a real charge, but it belongs in adjustments so it is counted
+    // exactly once and shown separately from products.
+    if (isPfandLine(original)) {
+      if (lineTotalCents !== null && lineTotalCents !== 0) {
+        pfandFromItems.push({ kind: 'pfand', label: original, amountCents: lineTotalCents });
+      }
+      continue;
+    }
 
     if (lineTotalCents === null) {
       warnings.push(`"${original}" has no recognised price — mark for review.`);
@@ -191,19 +254,30 @@ export function normalizeExtraction(raw) {
       ? [...(raw.discounts || []), ...(raw.deposits || [])]
       : [];
 
-  const adjustments = [];
+  const adjustments = [...pfandFromItems];
   for (let i = 0; i < rawAdjustments.length; i++) {
     const a = rawAdjustments[i] || {};
     const label = (typeof a.label === 'string' && a.label.trim()) ||
       (typeof a.name === 'string' && a.name.trim()) || '';
+
+    // VAT / total / payment lines are never discounts.
+    if (isNonChargeLine(label)) {
+      warnings.push(`Ignored receipt metadata line "${label}".`);
+      continue;
+    }
+
     const amountCents = parseMoneyToCents(a.amount ?? a.value ?? a.total);
-    if (amountCents === null) {
+    if (amountCents === null || amountCents === 0) {
       warnings.push(`Adjustment "${label || i + 1}" has no recognised amount — mark for review.`);
       continue;
     }
     const kind = inferAdjustmentKind(a.kind, label, amountCents);
     adjustments.push({ kind, label: label || kind, amountCents });
   }
+
+  // A deposit reported both as a product line and as an adjustment must only
+  // count once.
+  const dedupedAdjustments = dedupePfand(adjustments, warnings);
 
   if (totalCents === null) {
     warnings.push('The receipt grand total could not be recognised.');
@@ -219,7 +293,7 @@ export function normalizeExtraction(raw) {
     currency,
     totalCents: totalCents === null ? 0 : totalCents,
     items,
-    adjustments,
+    adjustments: dedupedAdjustments,
     warnings,
   };
 }

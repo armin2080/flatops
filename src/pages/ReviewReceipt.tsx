@@ -200,6 +200,27 @@ export default function ReviewReceipt({ receiptId, onHome }: Props) {
     warnings.push(`Totals don't reconcile: printed ${formatCents(printedTotal)} vs calculated ${formatCents(totals.calculated)} (difference ${formatCents(totals.discrepancy)}). Add an adjustment or fix a line.`);
   }
 
+  // One-tap reconciliation: record the leftover difference as an adjustment so
+  // the receipt matches its printed total. The user can still fix lines instead.
+  const reconcileAutomatically = () => {
+    if (totals.discrepancy === 0) return;
+    setAdjustments((prev) => [
+      ...prev,
+      {
+        position: prev.length,
+        kind: 'other',
+        label: 'Difference to printed total',
+        amountCents: totals.discrepancy,
+        allocationType: 'shared',
+        allocationACents: null,
+        suggestedType: 'shared',
+        suggestedACents: null,
+        splitA: 0,
+        splitB: 0,
+      },
+    ]);
+  };
+
   return (
     <div className="page">
       <header className="page__header">
@@ -238,6 +259,11 @@ export default function ReviewReceipt({ receiptId, onHome }: Props) {
       {warnings.length > 0 && (
         <div className="banner banner--warn">
           {warnings.map((w, i) => <div key={i}>⚠️ {w}</div>)}
+          {!totals.reconciled && (
+            <button className="btn btn--primary btn--block" style={{ marginTop: 10 }} onClick={reconcileAutomatically}>
+              Add {formatCents(totals.discrepancy)} as an adjustment
+            </button>
+          )}
         </div>
       )}
 
