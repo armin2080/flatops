@@ -31,7 +31,11 @@ export function toCandidate(result, source) {
   if (!Array.isArray(result.items) || result.items.length === 0) return null;
   const off = attemptOffset(result);
   if (off === null) return null;
-  return { result, source, off: Math.abs(off) };
+  // Lines whose amount could not be matched to a product name. Amount
+  // conservation means such an attempt still reconciles, so the offset alone no
+  // longer distinguishes a good parse from a poor one — the orphan count does.
+  const orphans = result.items.filter((i) => i && i.isUnmatched).length;
+  return { result, source, off: Math.abs(off), orphans };
 }
 
 /**
@@ -42,8 +46,9 @@ export function isReconciled(candidate) {
 }
 
 /**
- * The best candidate by absolute offset, preferring a deterministic source on a
- * tie. Returns null when there is nothing usable.
+ * The best candidate: fewest unmatched lines first, then closest to the printed
+ * total, preferring a deterministic source on a tie. Returns null when there is
+ * nothing usable.
  */
 export function bestCandidate(candidates) {
   let best = null;
@@ -53,6 +58,11 @@ export function bestCandidate(candidates) {
       best = c;
       continue;
     }
+    if ((c.orphans || 0) < (best.orphans || 0)) {
+      best = c;
+      continue;
+    }
+    if ((c.orphans || 0) > (best.orphans || 0)) continue;
     if (c.off < best.off) {
       best = c;
       continue;

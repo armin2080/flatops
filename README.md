@@ -51,11 +51,13 @@ lib/receipts/process.js  →  download image, run the extraction pipeline
         │                        out of that text (no model arithmetic).
         │                        Every printed amount is preserved: one that
         │                        can't be matched to a product name becomes a
-        │                        flagged "Unmatched line", never dropped
+        │                        flagged "Unmatched line", never dropped. A price
+        │                        printed on both the count row and the name row is
+        │                        counted once, not twice
         │                    (3) re-read the image if the lines don't add up
-        │                    (4) keep whichever attempt is closest to the
-        │                        printed total — the model can never win over a
-        │                        closer deterministic parse
+        │                    (4) keep the attempt with the fewest unmatched lines,
+        │                        then the closest to the printed total — a model
+        │                        parse can never win over a better parse
         ▼
 lib/receipts/validate.js →  normalise to cents, preserve German, translate,
                              mark uncertainty, separate unit price / line total,

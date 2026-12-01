@@ -80,8 +80,9 @@ function deterministicResult(transcription) {
     category: i.category,
     // A line whose amount could not be matched to a product name is real money
     // but an unreliable label, so flag it for review in the Mini App.
-    confidence: i.uncertain ? 0.3 : 0.8,
-    isUncertain: Boolean(i.uncertain),
+    confidence: i.uncertain || i.unmatched ? 0.3 : 0.8,
+    isUncertain: Boolean(i.uncertain || i.unmatched),
+    isUnmatched: Boolean(i.unmatched),
   }));
 
   let adjustments = parsed.adjustments;

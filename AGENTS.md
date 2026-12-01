@@ -50,11 +50,15 @@ and https://blogfork.telegram.org/bots/serverless.
        is the core invariant: every amount printed on the receipt must appear in
        exactly one item or adjustment.** An amount whose product name cannot be
        matched becomes a flagged "Unmatched line" — it is never dropped, because
-       dropping printed money is what made totals wrong;
+       dropping printed money is what made totals wrong. A price printed on both
+       the count row **and** the name row is counted once (adjacent-duplicate
+       suppression), never twice. The store header must never be given an amount;
     3. if the lines don't add up to the printed total, **re-read the image** with
        a hint (a dropped line cannot be recovered from the text);
-    4. `receipts/candidates.js` → keep the attempt closest to the printed total.
-       A model parse may never beat a closer deterministic parse.
+    4. `receipts/candidates.js` → keep the attempt with the **fewest unmatched
+       lines**, then the closest to the printed total. Because conservation makes
+       the offset zero for any deterministic parse, the orphan count — not the
+       offset — is what separates a good parse from a poor one.
   Do not collapse this back into one "image → JSON" call. That shape is what
   caused VAT lines to be counted as discounts, quantity rows to attach to the
   wrong product, and line totals to be recomputed instead of copied.

@@ -128,6 +128,11 @@ export function parseTranscriptionLines(text) {
     return null;
   };
 
+  // The store name and the address are the first couple of lines. They never
+  // carry an amount, and they must never be given one: pairing them with a
+  // count row would steal a real product's price.
+  const headerEnd = Math.min(2, rows.length);
+
   // Pass 2a — an item that already carries an amount may still be showing the
   // PER-UNIT price, with the line total on the adjacent count row. That is how
   // ALDI prints deposits: "3 x 0,25 €  0,75 €" above "PFANDWERT 0,25".
@@ -146,7 +151,7 @@ export function parseTranscriptionLines(text) {
 
   // Pass 2b — an item with no amount of its own takes one from an adjacent
   // unconsumed count row.
-  for (let i = 0; i < rows.length; i++) {
+  for (let i = headerEnd; i < rows.length; i++) {
     const r = rows[i];
     if (r.kind !== 'item' || r.totalCents !== null) continue;
     const count = takeAdjacentCount(i);
@@ -160,7 +165,7 @@ export function parseTranscriptionLines(text) {
   const items = [];
   const adjustments = [];
 
-  const pushLine = (name, totalCents, quantity, unitPriceCents, uncertain) => {
+  const pushLine = (name, totalCents, quantity, unitPriceCents, flags = {}) => {
     if (isPfandLine(name)) {
       adjustments.push({ kind: 'pfand', label: cleanName(name) || 'Pfand', amountCents: totalCents });
       return;
@@ -182,33 +187,53 @@ export function parseTranscriptionLines(text) {
       unitPriceCents: unit,
       lineTotalCents: totalCents,
       category: categorizeItem(name, '') || 'other',
-      uncertain,
+      uncertain: Boolean(flags.uncertain),
+      unmatched: Boolean(flags.unmatched),
     });
   };
 
+  // Silencing the header and the small print keeps the warning list for real
+  // problems.
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (r.kind !== 'item') continue;
 
     if (r.totalCents === null || r.totalCents === 0) {
-      warnings.push(`Ignored a line with no amount: "${r.name}".`);
+      const decorative = i < headerEnd || isNonChargeLine(r.name);
+      if (!decorative) {
+        warnings.push(`Ignored a line with no amount: "${r.name}".`);
+      }
       continue;
     }
-    pushLine(r.name, r.totalCents, r.quantity, r.unitPriceCents, false);
+    pushLine(r.name, r.totalCents, r.quantity, r.unitPriceCents);
   }
 
   // Pass 4 — AMOUNT CONSERVATION. A count/quantity row whose amount no item
   // claimed is still printed money on the receipt: dropping it silently is what
-  // made totals wrong. Emit it as its own line so nothing is ever lost. Its
-  // product name could not be matched, so it is flagged for review.
+  // made totals wrong.
+  //
+  // But first rule out a redundancy: when the adjacent product already carries
+  // exactly this amount, the receipt simply repeated the price on both rows and
+  // emitting it again would double-count.
   for (let j = 0; j < rows.length; j++) {
     const c = rows[j];
     if (c.kind !== 'count' || consumed.has(j) || !c.totalCents) continue;
+
+    const prev = rows[j - 1];
+    const next = rows[j + 1];
+    const redundant = [prev, next].some((n) =>
+      n && n.kind === 'item' && n.totalCents === c.totalCents);
+
+    if (redundant) {
+      consumed.add(j);
+      continue;
+    }
+
     const label = describeCountRow(c);
     warnings.push(
       `A printed amount (${c.totalCents} cents) could not be matched to a product name — added as "${label}", please rename it.`,
     );
-    pushLine(label, c.totalCents, c.quantity, c.unitPriceCents, true);
+    pushLine(label, c.totalCents, c.quantity, c.unitPriceCents, { unmatched: true, uncertain: true });
     consumed.add(j);
   }
 

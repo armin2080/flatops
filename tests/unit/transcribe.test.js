@@ -188,3 +188,39 @@ describe('parseTranscriptionLines — amount conservation', () => {
     }
   });
 });
+
+describe('parseTranscriptionLines — double-printed prices and the header', () => {
+  it('never gives the store name an amount', () => {
+    const r = parseTranscriptionLines(`ALDI
+2 x ),99 €                        1,98 € 1
+KARTOFFELCHIPS GESALZE
+ZU ZAHLEN                         1,98 €`);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0].originalName).toBe('KARTOFFELCHIPS GESALZE');
+    expect(r.items[0].lineTotalCents).toBe(198);
+  });
+
+  it('does not double-count a price printed on both the count row and the name row', () => {
+    const r = parseTranscriptionLines(`ALDI
+Luise Glück 30, Dortmund
+2 x ),99 €                        1,98 € 1
+KARTOFFELCHIPS GESALZE            1,98 € 1
+2 x ),89 €                        1,78 € 1
+VOLLKORNTOAST
+ZU ZAHLEN                         3,76 €`);
+    const sum = r.items.reduce((s, i) => s + i.lineTotalCents, 0)
+      + r.adjustments.reduce((s, a) => s + a.amountCents, 0);
+    expect(r.printedTotalCents).toBe(376);
+    expect(sum).toBe(376);
+    expect(r.items).toHaveLength(2);
+    expect(r.items.some((i) => /unmatched/i.test(i.originalName))).toBe(false);
+  });
+
+  it('stays silent about the store header and small print', () => {
+    const r = parseTranscriptionLines(`ALDI
+Luise Glück 30, Dortmund
+KARTOFFELCHIPS GESALZE            1,98 € 1
+ZU ZAHLEN                         1,98 €`);
+    expect(r.warnings).toHaveLength(0);
+  });
+});
