@@ -52,7 +52,10 @@ and https://blogfork.telegram.org/bots/serverless.
        matched becomes a flagged "Unmatched line" — it is never dropped, because
        dropping printed money is what made totals wrong. A price printed on both
        the count row **and** the name row is counted once (adjacent-duplicate
-       suppression), never twice. The store header must never be given an amount;
+       suppression), never twice. The store header must never be given an amount.
+       Names and amounts are paired **positionally** (nth name with nth amount),
+       because a vision model frequently shifts every name up by one row; pairing
+       by adjacency silently mis-assigns prices when that happens;
     3. translate the product names with a text-only call (it cannot affect money).
   The model is **not** asked to structure the receipt or to compute anything.
   Do not reintroduce a "model parses the receipt into JSON" path: it repeatedly

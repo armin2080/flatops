@@ -8,7 +8,7 @@
 // This exists because a receipt keeps its stored rows forever: without a version,
 // an old extraction is indistinguishable from a brand-new bug.
 
-export const EXTRACTION_VERSION = 2;
+export const EXTRACTION_VERSION = 3;
 
 /**
  * Human-readable note for the current version, shown when prompting a re-scan.

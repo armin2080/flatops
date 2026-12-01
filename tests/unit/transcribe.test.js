@@ -166,13 +166,15 @@ describe('parseTranscriptionLines — amount conservation', () => {
     expect(pfand.map((a) => a.amountCents).sort()).toEqual([25, 25, 75]);
   });
 
-  it('never silently drops a printed amount', () => {
+  it('pairs every name with its amount so nothing needs to be unmatched', () => {
     const r = parseTranscriptionLines(SHIFTED_NAMES_TEXT);
-    // The 1,78 row had no product name to attach to; it must still appear.
-    const unmatched = r.items.find((i) => /unmatched/i.test(i.originalName));
-    expect(unmatched).toBeTruthy();
-    expect(unmatched.lineTotalCents).toBe(178);
-    expect(r.warnings.some((w) => /could not be matched/i.test(w))).toBe(true);
+    // Positional pairing resolves what proximity pairing could not: no line has
+    // to be emitted as an anonymous "Unmatched line".
+    expect(r.items.some((i) => /unmatched/i.test(i.originalName))).toBe(false);
+    const sum = r.items.reduce((s, i) => s + i.lineTotalCents, 0)
+      + r.adjustments.reduce((s, a) => s + a.amountCents, 0);
+    expect(r.printedTotalCents).toBe(3035);
+    expect(sum).toBe(3035);
   });
 
   it('takes the deposit total from the count row, not its unit price', () => {
@@ -271,14 +273,17 @@ describe('parseTranscriptionLines — re-scan of the ALDI receipt', () => {
     expect(pfand.map((a) => a.amountCents).sort()).toEqual([25, 25, 75]);
   });
 
-  it('labels an unmatched amount with the amount, not a misread unit price', () => {
+  it('recovers the shifted names by pairing positionally', () => {
     const r = parseTranscriptionLines(RESCAN_TEXT);
-    const orphan = r.items.find((i) => /unmatched/i.test(i.originalName));
-    expect(orphan).toBeTruthy();
-    expect(orphan.lineTotalCents).toBe(258);
-    // Must not claim "2 x 0.29" — that contradicts the 2,58 actually added.
-    expect(orphan.originalName).not.toMatch(/0\.29/);
-    expect(orphan.originalName).toMatch(/2\.58/);
+    // The model shifted every name up by one row from CHAMPIGNON onward, so the
+    // amount on a row belongs to the product on the row above it. Pairing the
+    // name and amount lists in order repairs that, with no anonymous lines.
+    expect(r.items.some((i) => /unmatched/i.test(i.originalName))).toBe(false);
+    const byName = Object.fromEntries(r.items.map((i) => [i.originalName, i.lineTotalCents]));
+    expect(byName['GEFLÜGEL-AIFSCHNITT -Q']).toBe(258);
+    expect(byName['WRAPS WEIZEN']).toBe(119);
+    expect(byName['GEFLÜGEL-F EISCHWURST']).toBe(269);
+    expect(byName['ALDI TALK STARTER SET']).toBe(999);
   });
 
   it('never treats ALDI TALK metadata as a product', () => {
@@ -292,5 +297,26 @@ describe('parseTranscriptionLines — re-scan of the ALDI receipt', () => {
     const r = parseTranscriptionLines(RESCAN_TEXT);
     const noise = r.warnings.filter((w) => /serienr|betrag|starter-se|ald. se|ist\. id|beleg/i.test(w));
     expect(noise).toHaveLength(0);
+  });
+});
+
+describe('parseTranscriptionLines — fallback when the lists cannot be paired', () => {
+  it('still emits an unmatched line rather than losing the money', () => {
+    // One name against two distinct amounts: positional pairing is impossible, so
+    // the leftover amount must surface for review instead of vanishing.
+    const r = parseTranscriptionLines(`ALDI
+Luise Glück 30, Dortmund
+BUTTERTOAST                       1,78 € 1
+2 x 4,50 €                        9,00 € 2
+ZU ZAHLEN                        10,78 €`);
+    const sum = r.items.reduce((s, i) => s + i.lineTotalCents, 0)
+      + r.adjustments.reduce((s, a) => s + a.amountCents, 0);
+    expect(r.printedTotalCents).toBe(1078);
+    expect(sum).toBe(1078);
+    const unmatched = r.items.find((i) => /unmatched/i.test(i.originalName));
+    expect(unmatched).toBeTruthy();
+    // The label states the amount actually added, never a misread unit price.
+    expect(unmatched.originalName).toMatch(/9\.00/);
+    expect(unmatched.lineTotalCents).toBe(900);
   });
 });

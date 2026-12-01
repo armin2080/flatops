@@ -114,54 +114,16 @@ export function parseTranscriptionLines(text) {
     rows.push({ kind: 'item', name, totalCents: amountCents });
   }
 
-  // Pass 2 — pair names that arrived without an amount with an adjacent count row
-  // that carries one. Count rows are consumed so an amount is used at most once.
-  const consumed = new Set();
-  const takeAdjacentCount = (index, need) => {
-    for (const j of [index - 1, index + 1]) {
-      const c = rows[j];
-      if (!c || c.kind !== 'count' || consumed.has(j) || c.totalCents === null) continue;
-      if (need && !need(c)) continue;
-      consumed.add(j);
-      return c;
-    }
-    return null;
-  };
-
-  // The store name and the address are the first couple of lines. They never
-  // carry an amount, and they must never be given one: pairing them with a
-  // count row would steal a real product's price.
-  const headerEnd = Math.min(2, rows.length);
-
-  // Pass 2a — an item that already carries an amount may still be showing the
-  // PER-UNIT price, with the line total on the adjacent count row. That is how
-  // ALDI prints deposits: "3 x 0,25 €  0,75 €" above "PFANDWERT 0,25".
-  // Only replace when the item's amount equals that row's unit price, so a
-  // coincidence can never rewrite a real product price.
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (r.kind !== 'item' || r.totalCents === null) continue;
-    const count = takeAdjacentCount(i, (c) =>
-      c.quantity != null && c.quantity >= 2 && c.unitPriceCents === r.totalCents);
-    if (!count) continue;
-    r.totalCents = count.totalCents;
-    r.quantity = count.quantity;
-    r.unitPriceCents = count.unitPriceCents;
+  // The store name and the address are leading rows with no amount. Everything
+  // before the first row that carries an amount (or a count row) is a header and
+  // is dropped silently — it must never be handed a product's price.
+  let headerEnd = 0;
+  while (headerEnd < rows.length
+    && rows[headerEnd].kind === 'item'
+    && rows[headerEnd].totalCents === null) {
+    headerEnd += 1;
   }
 
-  // Pass 2b — an item with no amount of its own takes one from an adjacent
-  // unconsumed count row.
-  for (let i = headerEnd; i < rows.length; i++) {
-    const r = rows[i];
-    if (r.kind !== 'item' || r.totalCents !== null) continue;
-    const count = takeAdjacentCount(i);
-    if (!count) continue;
-    r.totalCents = count.totalCents;
-    r.quantity = count.quantity;
-    r.unitPriceCents = count.unitPriceCents;
-  }
-
-  // Pass 3 — build the result.
   const items = [];
   const adjustments = [];
 
@@ -170,21 +132,10 @@ export function parseTranscriptionLines(text) {
       adjustments.push({ kind: 'pfand', label: cleanName(name) || 'Pfand', amountCents: totalCents });
       return;
     }
-    let qty = quantity ?? null;
-    let unit = unitPriceCents ?? null;
-    if (qty === null) {
-      const match = rows.find((c, j) => c.kind === 'count' && !consumed.has(j)
-        && c.totalCents === totalCents && c.quantity);
-      if (match) {
-        qty = match.quantity;
-        unit = match.unitPriceCents;
-        consumed.add(rows.indexOf(match));
-      }
-    }
     items.push({
       originalName: name,
-      quantity: qty,
-      unitPriceCents: unit,
+      quantity: quantity ?? null,
+      unitPriceCents: unitPriceCents ?? null,
       lineTotalCents: totalCents,
       category: categorizeItem(name, '') || 'other',
       uncertain: Boolean(flags.uncertain),
@@ -192,49 +143,110 @@ export function parseTranscriptionLines(text) {
     });
   };
 
-  // Silencing the header and the small print keeps the warning list for real
-  // problems.
-  for (let i = 0; i < rows.length; i++) {
+  // Pass 2 — deposits. A deposit row often prints the PER-UNIT deposit
+  // ("PFANDWERT 0,25") while the line total lives on the adjacent count row
+  // ("3 x 0,25 €  0,75 €"). Only adopt the count row when its unit price equals
+  // the deposit's amount, so a coincidence cannot rewrite a real price.
+  const consumed = new Set();
+  for (let i = headerEnd; i < rows.length; i++) {
     const r = rows[i];
-    if (r.kind !== 'item') continue;
-
-    if (r.totalCents === null || r.totalCents === 0) {
-      const decorative = i < headerEnd || isNonChargeLine(r.name);
-      if (!decorative) {
-        warnings.push(`Ignored a line with no amount: "${r.name}".`);
-      }
-      continue;
+    if (r.kind !== 'item' || r.totalCents === null || !isPfandLine(r.name)) continue;
+    for (const j of [i - 1, i + 1]) {
+      const c = rows[j];
+      if (!c || c.kind !== 'count' || consumed.has(j) || !c.totalCents) continue;
+      if (c.quantity == null || c.quantity < 2) continue;
+      if (c.unitPriceCents !== r.totalCents) continue;
+      r.totalCents = c.totalCents;
+      consumed.add(j);
+      break;
     }
-    pushLine(r.name, r.totalCents, r.quantity, r.unitPriceCents);
   }
 
-  // Pass 4 — AMOUNT CONSERVATION. A count/quantity row whose amount no item
-  // claimed is still printed money on the receipt: dropping it silently is what
-  // made totals wrong.
+  // Emit the deposits resolved in pass 2. They are money on the receipt, and
+  // positional pairing deliberately excludes them so the product lists stay
+  // aligned.
+  for (let i = headerEnd; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.kind !== 'item' || !r.totalCents || !isPfandLine(r.name)) continue;
+    pushLine(r.name, r.totalCents);
+  }
+
+  // Pass 3 — pair NAMES with AMOUNTS positionally.
   //
-  // But first rule out a redundancy: when the adjacent product already carries
-  // exactly this amount, the receipt simply repeated the price on both rows and
-  // emitting it again would double-count.
-  for (let j = 0; j < rows.length; j++) {
-    const c = rows[j];
-    if (c.kind !== 'count' || consumed.has(j) || !c.totalCents) continue;
+  // Both are printed in row order, so the nth product name belongs with the nth
+  // amount. This is robust where pairing by adjacency is not: a vision model
+  // frequently shifts every name up by one row, and then "the amount on this
+  // row" belongs to the product on the row above.
+  //
+  // A count row's amount is dropped when the following name row repeats the same
+  // amount — that is one price printed twice, not two charges.
+  const names = [];
+  for (let i = headerEnd; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.kind !== 'item') continue;
+    if (!r.name || isNonChargeLine(r.name)) continue;
+    // Deposits are adjustments, not products: excluding them keeps the name and
+    // amount lists aligned so positional pairing is valid.
+    if (isPfandLine(r.name)) continue;
+    names.push(r);
+  }
 
-    const prev = rows[j - 1];
-    const next = rows[j + 1];
-    const redundant = [prev, next].some((n) =>
-      n && n.kind === 'item' && n.totalCents === c.totalCents);
+  const amounts = [];
+  for (let i = headerEnd; i < rows.length; i++) {
+    const r = rows[i];
+    if (consumed.has(i)) continue;
 
-    if (redundant) {
-      consumed.add(j);
+    if (r.kind === 'count') {
+      if (!r.totalCents) continue;
+      const next = rows[i + 1];
+      const repeatedNextRow = next && next.kind === 'item' && next.totalCents === r.totalCents;
+      if (repeatedNextRow) {
+        consumed.add(i);
+        continue;
+      }
+      amounts.push({ cents: r.totalCents, count: r });
       continue;
     }
 
-    const label = describeCountRow(c);
-    warnings.push(
-      `A printed amount (${c.totalCents} cents) could not be matched to a product name — added as "${label}", please rename it.`,
-    );
-    pushLine(label, c.totalCents, c.quantity, c.unitPriceCents, { unmatched: true, uncertain: true });
-    consumed.add(j);
+    // Skip deposits: their money is handled as an adjustment, never as a product.
+    if (isPfandLine(r.name)) continue;
+    if (!r.totalCents) continue;
+    amounts.push({ cents: r.totalCents, count: null });
+  }
+
+  // Positional pairing is only meaningful when the two lists line up. If the
+  // reading is too damaged for that, fall back to emitting every remaining amount
+  // as an "Unmatched line" — money is never dropped either way.
+  if (names.length === amounts.length && names.length > 0) {
+    for (let i = 0; i < names.length; i++) {
+      const nameRow = names[i];
+      const amount = amounts[i];
+      pushLine(
+        nameRow.name,
+        amount.cents,
+        amount.count ? amount.count.quantity : nameRow.quantity,
+        amount.count ? amount.count.unitPriceCents : nameRow.unitPriceCents,
+      );
+    }
+  } else {
+    for (const nameRow of names) {
+      if (!nameRow.totalCents) {
+        warnings.push(`Ignored a line with no amount: "${nameRow.name}".`);
+        continue;
+      }
+      pushLine(nameRow.name, nameRow.totalCents, nameRow.quantity, nameRow.unitPriceCents);
+    }
+    for (const amount of amounts) {
+      // Named rows were emitted above with their own amount, so only amounts that
+      // came from a count row still need surfacing. Their own money must never be
+      // dropped just because pairing failed.
+      if (!amount.count) continue;
+      const label = describeCountRow({ totalCents: amount.cents });
+      warnings.push(
+        `A printed amount (${amount.cents} cents) could not be matched to a product name — added as "${label}", please rename it.`,
+      );
+      pushLine(label, amount.cents, null, null, { unmatched: true, uncertain: true });
+    }
   }
 
   return {
