@@ -77,3 +77,50 @@ describe('parseTranscriptionLines', () => {
     expect(r.printedTotalCents).toBeNull();
   });
 });
+
+// A second transcription of the same receipt, in which the vision model dropped
+// the leading zero from every small amount (",29" instead of "0,29"). This is the
+// exact shape that produced a wrong total in production.
+const NO_LEADING_ZERO_TEXT = `ALDI
+COCA COLA                         1,69 € 2
+PFANDWERT ),25                    0,25 € 2
+2 x ,99 €                         1,98 € 1
+KARTOFFELCHIPS GESALZE
+3 x ,89 €                         2,67 € 2
+BRINKHOFF PILSENER
+3 x ,25 €                         0,75 € 2
+PFANDWERT ),25
+2 x ,89 €                         1,78 € 1
+VOLLKORNTOAST
+ZU ZAHLEN                         9,12 €`;
+
+describe('parseTranscriptionLines — amounts without a leading zero', () => {
+  it('still recognises a count row written ",99"', () => {
+    const r = parseTranscriptionLines(NO_LEADING_ZERO_TEXT);
+    const chips = r.items.find((i) => i.originalName === 'KARTOFFELCHIPS GESALZE');
+    expect(chips).toBeTruthy();
+    expect(chips.lineTotalCents).toBe(198);
+    expect(chips.quantity).toBe(2);
+  });
+
+  it('keeps the multi-unit deposit amount from the adjacent count row', () => {
+    const r = parseTranscriptionLines(NO_LEADING_ZERO_TEXT);
+    const pfand = r.adjustments.filter((a) => a.kind === 'pfand');
+    expect(pfand.map((a) => a.amountCents).sort()).toEqual([25, 75]);
+  });
+
+  it('never turns a ",99"-style count row into a product', () => {
+    const r = parseTranscriptionLines(NO_LEADING_ZERO_TEXT);
+    for (const item of r.items) {
+      expect(item.originalName).not.toMatch(/^\d+\s*x/i);
+    }
+  });
+
+  it('sums its lines to the printed total', () => {
+    const r = parseTranscriptionLines(NO_LEADING_ZERO_TEXT);
+    const sum = r.items.reduce((s, i) => s + i.lineTotalCents, 0)
+      + r.adjustments.reduce((s, a) => s + a.amountCents, 0);
+    expect(r.printedTotalCents).toBe(912);
+    expect(sum).toBe(912);
+  });
+});

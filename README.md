@@ -47,12 +47,16 @@ handlers/message.js  →  identify sender, dedupe, create pending receipt
         ▼
 lib/receipts/process.js  →  download image, run the extraction pipeline
         │                    (1) vision pass: transcribe the receipt as text
-        │                    (2) text pass:   parse that text into JSON
-        │                    (3) repair pass: re-ask if the total is off
+        │                    (2) deterministic pass: read the amounts straight
+        │                        out of that text (no model arithmetic)
+        │                    (3) re-read the image if the lines don't add up
+        │                    (4) keep whichever attempt is closest to the
+        │                        printed total — the model can never win over a
+        │                        closer deterministic parse
         ▼
 lib/receipts/validate.js →  normalise to cents, preserve German, translate,
                              mark uncertainty, separate unit price / line total,
-                             drop VAT/payment lines, count Pfand once
+                             drop VAT/payment lines, never merge deposits
         │
         ▼
 bot sends "Review receipt" button (web_app) →  Mini App

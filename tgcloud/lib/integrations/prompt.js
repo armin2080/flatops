@@ -37,13 +37,17 @@ BRINKHOFF PILSENER`;
 
 /**
  * Stage 1 messages: the image plus the transcription instruction.
+ *
+ * `hint` is appended when the image is being re-read after its previous reading
+ * did not reconcile with the printed total.
  */
-export function buildTranscribeMessages(imageBase64, mimeType) {
+export function buildTranscribeMessages(imageBase64, mimeType, hint) {
+  const text = hint ? `${TRANSCRIBE_PROMPT}\n\nADDITIONAL INSTRUCTION: ${hint}` : TRANSCRIBE_PROMPT;
   return [
     {
       role: 'user',
       content: [
-        { type: 'text', text: TRANSCRIBE_PROMPT },
+        { type: 'text', text },
         { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
       ],
     },

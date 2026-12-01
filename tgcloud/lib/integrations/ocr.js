@@ -25,6 +25,7 @@ import { parseModelOutput } from '../receipts/parse.js';
 import { normalizeExtraction, trimRedundantDeposit } from '../receipts/validate.js';
 import { parseTranscriptionLines } from '../receipts/transcribe.js';
 import { discrepancyCents } from '../receipts/reconcile.js';
+import { toCandidate, bestCandidate, isReconciled } from '../receipts/candidates.js';
 
 const CHAT = {
   openai: openaiChat,
@@ -47,11 +48,12 @@ function signedDiscrepancy(result) {
 }
 
 /**
- * Stage 1 — transcribe the receipt image to plain text.
+ * Stage 1 — transcribe the receipt image to plain text. An optional `hint` is
+ * appended when re-reading after a failed reconciliation.
  */
-async function transcribe(chat, settings, imageBase64, mimeType) {
+async function transcribe(chat, settings, imageBase64, mimeType, hint) {
   const text = await chat(fetch, settings, {
-    messages: buildTranscribeMessages(imageBase64, mimeType),
+    messages: buildTranscribeMessages(imageBase64, mimeType, hint),
     maxTokens: 4096,
   });
   return String(text || '').trim();
@@ -126,17 +128,57 @@ export async function extractReceipt(settings, imageBytes, mimeType) {
   const mime = mimeType || 'image/jpeg';
   const imageBase64 = bytesToBase64(imageBytes);
 
-  let transcription = '';
-  try {
-    transcription = await transcribe(chat, settings, imageBase64, mime);
-  } catch (err) {
-    console.warn('transcription failed, falling back to single-shot extraction', err && err.message ? err.message : err);
+  const candidates = [];
+  const addCandidate = (result, source) => {
+    const c = toCandidate(result, source);
+    if (c) candidates.push(c);
+  };
+
+  // --- Attempt 1: read the image, then parse the text deterministically ------
+  let transcription = await readImage(chat, settings, imageBase64, mime);
+  if (transcription) {
+    addCandidate(deterministicResult(transcription), 'deterministic');
   }
 
-  // If transcription produced nothing usable, fall back to a single-shot
-  // image -> JSON call through the same provider, so a provider quirk doesn't
-  // break uploads entirely.
-  if (!transcription || transcription.length < 20) {
+  // If the deterministic parse already reconciles exactly, we are done: the
+  // money came straight out of the printed text, so there is nothing to guess.
+  if (!candidates.some(isReconciled)) {
+    // --- Attempt 2: let the model structure the same transcription -----------
+    if (transcription) {
+      const model = await parseSafely(chat, settings, transcription);
+      addCandidate(model, 'model');
+    }
+
+    // --- Attempt 3: re-READ the image with the discrepancy as a hint ---------
+    // A dropped or misread line cannot be recovered from the text, so this is the
+    // only repair that can help. Bounded to one extra reading to keep latency sane.
+    const bestSoFar = bestCandidate(candidates);
+    const off = bestSoFar ? bestSoFar.off : null;
+    if (off !== 0) {
+      const hint = off == null
+        ? 'Read the receipt again very carefully, one printed row per line. Do not skip any row.'
+        : `Your previous reading did not add up to the printed total. Re-read the receipt very carefully and reproduce EVERY printed row, including short rows in the middle of the receipt. Do not merge a product name with a quantity or price row.`;
+      const reread = await readImage(chat, settings, imageBase64, mime, hint);
+      if (reread) {
+        addCandidate(deterministicResult(reread), 'deterministic-reread');
+        // Only re-parse with the model if we have no model candidate at all
+        // (i.e. the first parse failed). This keeps the worst case at three model
+        // calls, which fits comfortably inside the invocation time limit.
+        if (!candidates.some((c) => c.source.startsWith('model'))) {
+          const model2 = await parseSafely(chat, settings, reread);
+          addCandidate(model2, 'model-reread');
+        }
+        // Keep the reading that produced the best candidate for the transcript.
+        const better = bestCandidate(candidates);
+        if (better && better.source.endsWith('reread')) transcription = reread;
+      }
+    }
+  }
+
+  const winner = bestCandidate(candidates);
+  if (!winner) {
+    // Last resort: single-shot image -> JSON, so a provider quirk cannot break
+    // uploads entirely.
     const rawText = await chat(fetch, settings, {
       messages: (() => {
         const messages = buildExtractionMessages();
@@ -151,69 +193,61 @@ export async function extractReceipt(settings, imageBytes, mimeType) {
     });
     const result = normalizeExtraction(parseModelOutput(rawText));
     if (!result.ok) throw new Error(result.errors?.[0] || 'Receipt extraction failed.');
-    return { ...result, transcription: '' };
+    return { ...result, transcription: transcription || '' };
   }
 
-  // Prefer the deterministic parse: it cannot shift a name onto the wrong amount.
-  const deterministic = deterministicResult(transcription);
+  let best = winner.result;
 
-  let best = null;
-  if (deterministic && discrepancyCents(deterministic.totalCents, deterministic.items, deterministic.adjustments) === 0) {
-    best = deterministic;
-  }
-
-  // Model parse: also supplies the store name, the date and English translations,
-  // and is the fallback when the deterministic parse does not reconcile.
-  let model = null;
-  try {
-    model = await parseTranscription(chat, settings, transcription);
-  } catch (err) {
-    console.warn('model parse failed', err && err.message ? err.message : err);
-  }
-
-  if (!best) {
-    if (model && model.ok) best = model;
-    else if (deterministic) best = deterministic;
-    else throw new Error((model && model.errors?.[0]) || 'Receipt extraction failed.');
-  }
-
-  // If the deterministic parse reconciled, borrow the interesting metadata from
-  // the model result (store, date, translations) without touching the money.
-  if (best === deterministic && model && model.ok) {
-    best.store = model.store || '';
-    best.date = model.date || '';
+  // Borrow store/date/translations from any successful model parse without
+  // touching the money.
+  const meta = candidates.find((c) => c.source.startsWith('model'));
+  if (meta) {
+    if (!best.store) best.store = meta.result.store || '';
+    if (!best.date) best.date = meta.result.date || '';
     const translations = new Map(
-      model.items.map((i) => [i.originalName.trim().toLowerCase(), i.englishName]),
+      meta.result.items.map((i) => [i.originalName.trim().toLowerCase(), i.englishName]),
     );
     for (const it of best.items) {
-      const en = translations.get(it.originalName.trim().toLowerCase());
-      if (en) it.englishName = en;
+      if (!it.englishName) {
+        const en = translations.get(it.originalName.trim().toLowerCase());
+        if (en) it.englishName = en;
+      }
     }
   }
 
-  // Repair pass: a non-zero discrepancy means a line was misread. Ask the model
-  // again with the exact numbers; keep whichever attempt is closest.
-  const diff = signedDiscrepancy(best);
-  if (diff !== 0) {
-    const hint = [
-      `The line items must add up to the printed grand total of ${fmt(best.totalCents)}.`,
-      `Your previous attempt added up to ${fmt(best.totalCents - diff)} (off by ${fmt(diff)}).`,
-      'Re-check every product row: copy each printed line total verbatim, do not multiply quantities,',
-      'do not treat the trailing VAT-class digit as a quantity, do not add quantity lines as separate items,',
-      'and keep every Pfand line exactly once (equal amounts are separate deposits).',
-    ].join(' ');
-    try {
-      const second = await parseTranscription(chat, settings, transcription, hint);
-      if (second.ok && Math.abs(signedDiscrepancy(second)) < Math.abs(diff)) {
-        best = second;
-      }
-    } catch (err) {
-      console.warn('repair pass failed', err && err.message ? err.message : err);
-    }
+  if (winner.off !== 0) {
+    best.warnings = [
+      ...(best.warnings || []),
+      `The lines are ${fmt(winner.off)} away from the printed total; check for a missing or misread line.`,
+    ];
   }
 
   return { ...best, transcription };
 }
+
+/**
+ * Read the receipt image into plain text. Returns '' when the provider produced
+ * nothing usable (the caller then falls back to a single-shot extraction).
+ */
+async function readImage(chat, settings, imageBase64, mimeType, hint) {
+  try {
+    const text = await transcribe(chat, settings, imageBase64, mimeType, hint);
+    return text && text.length >= 20 ? text : '';
+  } catch (err) {
+    console.warn('transcription failed', err && err.message ? err.message : err);
+    return '';
+  }
+}
+
+async function parseSafely(chat, settings, transcription) {
+  try {
+    return await parseTranscription(chat, settings, transcription);
+  } catch (err) {
+    console.warn('model parse failed', err && err.message ? err.message : err);
+    return null;
+  }
+}
+
 
 function fmt(cents) {
   const v = Math.round(cents || 0);

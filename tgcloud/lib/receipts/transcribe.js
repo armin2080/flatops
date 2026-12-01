@@ -17,8 +17,10 @@ import { isNonChargeLine, isPfandLine } from './validate.js';
 import { categorizeItem } from '../analytics/categories.js';
 
 // Money-like token that tolerates the OCR confusions dot-matrix receipts cause:
-// "0" extracted as ")" / "O" / "o", "1" as "l" / "I" / "|".
-const MONEY = '[0-9)Oil|]{1,4}[.,][0-9)Oil|]{2}';
+// "0" extracted as ")" / "O" / "o", "1" as "l" / "I" / "|". The integer part may
+// be missing entirely — transcriptions frequently yield ",99" instead of "0,99",
+// which must still be read as a price.
+const MONEY = '[0-9)Oil|]*[.,][0-9)Oil|]{1,2}';
 
 // A trailing amount, optionally followed by "€" and the VAT-class digit.
 const TRAILING_AMOUNT_RE = new RegExp(`(${MONEY})\\s*(?:€|EUR)?\\s*([0-9])?\\s*$`, 'i');
