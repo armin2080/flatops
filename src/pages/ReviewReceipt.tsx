@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReceiptView, ReceiptItem, Adjustment } from '../lib/types';
-import { getReceipt, saveReceipt, cancelReceipt } from '../lib/api';
+import { getReceipt, saveReceipt, cancelReceipt, rescanReceipt } from '../lib/api';
 import { formatCents } from '../lib/money';
 import { splitCents } from '../lib/allocation';
 import ItemCard from '../components/ItemCard';
@@ -56,6 +56,7 @@ export default function ReviewReceipt({ receiptId, onHome }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [rescanning, setRescanning] = useState(false);
   const [step, setStep] = useState<'review' | 'confirm'>('review');
 
   const [store, setStore] = useState('');
@@ -181,6 +182,27 @@ export default function ReviewReceipt({ receiptId, onHome }: Props) {
     }
   };
 
+  // Re-read the stored photo. This replaces the extracted lines, so it re-runs
+  // extraction rather than trusting a possibly stale result.
+  const handleRescan = async () => {
+    if (!window.confirm('Re-read the receipt photo? The current lines will be replaced.')) return;
+    setRescanning(true);
+    setError(null);
+    try {
+      const fresh = await rescanReceipt(receiptId);
+      setView(fresh);
+      setStore(fresh.receipt.store || '');
+      setDate(fresh.receipt.date || '');
+      setPayerId(fresh.receipt.payerId ?? (fresh.participants[0]?.id ?? null));
+      setItems(fresh.items);
+      setAdjustments(fresh.adjustments);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setRescanning(false);
+    }
+  };
+
   if (step === 'confirm') {
     return (
       <ConfirmReceipt
@@ -228,6 +250,12 @@ export default function ReviewReceipt({ receiptId, onHome }: Props) {
         <h1 className="page__title">Review receipt</h1>
         <button className="link link--danger" onClick={handleCancel}>Cancel</button>
       </header>
+
+      <div className="rescan-row">
+        <button className="btn btn--ghost btn--block" disabled={rescanning} onClick={handleRescan}>
+          {rescanning ? 'Re-reading the photo…' : '🔄 Re-scan receipt'}
+        </button>
+      </div>
 
       {error && <div className="banner banner--error">{error}</div>}
 

@@ -17,6 +17,7 @@ tgcloud/
 │  ├─ saveReceipt.js              # persist a draft
 │  ├─ confirmReceipt.js           # idempotent confirm
 │  ├─ cancelReceipt.js
+│  ├─ rescanReceipt.js            # re-read the stored photo (fresh extraction)
 │  ├─ getBalance.js
 │  ├─ getHistory.js
 │  ├─ getParticipants.js

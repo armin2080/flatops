@@ -715,3 +715,8 @@ code {
 .home-hint {
   margin-top: 18px;
 }
+
+/* Re-scan action on the review screen */
+.rescan-row {
+  margin-bottom: 12px;
+}

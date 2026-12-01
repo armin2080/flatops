@@ -33,6 +33,13 @@ export function cancelReceipt(receiptId: number): Promise<{ receiptId: number; s
   return serverlessCall('cancelReceipt', { receiptId });
 }
 
+/**
+ * Re-run extraction on the stored image. Returns the refreshed receipt view.
+ */
+export function rescanReceipt(receiptId: number): Promise<ReceiptView> {
+  return serverlessCall<ReceiptView>('rescanReceipt', { receiptId });
+}
+
 export function removeReceipt(receiptId: number): Promise<{ receiptId: number; removed: boolean }> {
   return serverlessCall('removeReceipt', { receiptId });
 }
