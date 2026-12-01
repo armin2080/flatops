@@ -78,8 +78,10 @@ function deterministicResult(transcription) {
     unitPriceCents: i.unitPriceCents ?? null,
     lineTotalCents: i.lineTotalCents,
     category: i.category,
-    confidence: 0.8,
-    isUncertain: false,
+    // A line whose amount could not be matched to a product name is real money
+    // but an unreliable label, so flag it for review in the Mini App.
+    confidence: i.uncertain ? 0.3 : 0.8,
+    isUncertain: Boolean(i.uncertain),
   }));
 
   let adjustments = parsed.adjustments;

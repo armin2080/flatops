@@ -117,17 +117,35 @@ export function parseTranscriptionLines(text) {
   // Pass 2 — pair names that arrived without an amount with an adjacent count row
   // that carries one. Count rows are consumed so an amount is used at most once.
   const consumed = new Set();
-  const takeAdjacentCount = (index) => {
+  const takeAdjacentCount = (index, need) => {
     for (const j of [index - 1, index + 1]) {
       const c = rows[j];
-      if (c && c.kind === 'count' && !consumed.has(j) && c.totalCents !== null) {
-        consumed.add(j);
-        return c;
-      }
+      if (!c || c.kind !== 'count' || consumed.has(j) || c.totalCents === null) continue;
+      if (need && !need(c)) continue;
+      consumed.add(j);
+      return c;
     }
     return null;
   };
 
+  // Pass 2a — an item that already carries an amount may still be showing the
+  // PER-UNIT price, with the line total on the adjacent count row. That is how
+  // ALDI prints deposits: "3 x 0,25 €  0,75 €" above "PFANDWERT 0,25".
+  // Only replace when the item's amount equals that row's unit price, so a
+  // coincidence can never rewrite a real product price.
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.kind !== 'item' || r.totalCents === null) continue;
+    const count = takeAdjacentCount(i, (c) =>
+      c.quantity != null && c.quantity >= 2 && c.unitPriceCents === r.totalCents);
+    if (!count) continue;
+    r.totalCents = count.totalCents;
+    r.quantity = count.quantity;
+    r.unitPriceCents = count.unitPriceCents;
+  }
+
+  // Pass 2b — an item with no amount of its own takes one from an adjacent
+  // unconsumed count row.
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (r.kind !== 'item' || r.totalCents !== null) continue;
@@ -138,33 +156,36 @@ export function parseTranscriptionLines(text) {
     r.unitPriceCents = count.unitPriceCents;
   }
 
-  // Pass 2b — a deposit row often prints the PER-UNIT deposit ("PFANDWERT 0,25")
-  // while the line total lives on the adjacent count row ("3 x 0,25 €  0,75 €").
-  // When the item's amount equals that row's unit price, the count row holds the
-  // real total. Narrowly scoped to multi-unit rows so a coincidence can't
-  // rewrite a product price.
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (r.kind !== 'item' || r.totalCents === null || !isPfandLine(r.name)) continue;
-
-    for (const j of [i - 1, i + 1]) {
-      const c = rows[j];
-      if (!c || c.kind !== 'count' || consumed.has(j)) continue;
-      if (c.totalCents === null || c.quantity == null || c.quantity < 2) continue;
-      if (c.unitPriceCents !== r.totalCents) continue;
-
-      r.totalCents = c.totalCents;
-      r.quantity = c.quantity;
-      r.unitPriceCents = c.unitPriceCents;
-      consumed.add(j);
-      break;
-    }
-  }
-
-  // Pass 3 — build the result. Anything still without an amount is dropped: it
-  // cannot affect the total, and keeping it would only mislead the user.
+  // Pass 3 — build the result.
   const items = [];
   const adjustments = [];
+
+  const pushLine = (name, totalCents, quantity, unitPriceCents, uncertain) => {
+    if (isPfandLine(name)) {
+      adjustments.push({ kind: 'pfand', label: cleanName(name) || 'Pfand', amountCents: totalCents });
+      return;
+    }
+    let qty = quantity ?? null;
+    let unit = unitPriceCents ?? null;
+    if (qty === null) {
+      const match = rows.find((c, j) => c.kind === 'count' && !consumed.has(j)
+        && c.totalCents === totalCents && c.quantity);
+      if (match) {
+        qty = match.quantity;
+        unit = match.unitPriceCents;
+        consumed.add(rows.indexOf(match));
+      }
+    }
+    items.push({
+      originalName: name,
+      quantity: qty,
+      unitPriceCents: unit,
+      lineTotalCents: totalCents,
+      category: categorizeItem(name, '') || 'other',
+      uncertain,
+    });
+  };
+
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (r.kind !== 'item') continue;
@@ -173,33 +194,22 @@ export function parseTranscriptionLines(text) {
       warnings.push(`Ignored a line with no amount: "${r.name}".`);
       continue;
     }
+    pushLine(r.name, r.totalCents, r.quantity, r.unitPriceCents, false);
+  }
 
-    if (isPfandLine(r.name)) {
-      const label = cleanName(r.name) || 'Pfand';
-      adjustments.push({ kind: 'pfand', label, amountCents: r.totalCents });
-      continue;
-    }
-
-    // A quantity may come from the paired count row, otherwise fall back to the
-    // count row that shares this item's amount (the "2 x 0,99" printed above).
-    let quantity = r.quantity ?? null;
-    let unitPriceCents = r.unitPriceCents ?? null;
-    if (quantity === null) {
-      const match = rows.find((c, j) => c.kind === 'count' && j !== i
-        && !consumed.has(j) && c.totalCents === r.totalCents && c.quantity);
-      if (match) {
-        quantity = match.quantity;
-        unitPriceCents = match.unitPriceCents;
-      }
-    }
-
-    items.push({
-      originalName: r.name,
-      quantity,
-      unitPriceCents,
-      lineTotalCents: r.totalCents,
-      category: categorizeItem(r.name, '') || 'other',
-    });
+  // Pass 4 — AMOUNT CONSERVATION. A count/quantity row whose amount no item
+  // claimed is still printed money on the receipt: dropping it silently is what
+  // made totals wrong. Emit it as its own line so nothing is ever lost. Its
+  // product name could not be matched, so it is flagged for review.
+  for (let j = 0; j < rows.length; j++) {
+    const c = rows[j];
+    if (c.kind !== 'count' || consumed.has(j) || !c.totalCents) continue;
+    const label = describeCountRow(c);
+    warnings.push(
+      `A printed amount (${c.totalCents} cents) could not be matched to a product name — added as "${label}", please rename it.`,
+    );
+    pushLine(label, c.totalCents, c.quantity, c.unitPriceCents, true);
+    consumed.add(j);
   }
 
   return {
@@ -210,6 +220,19 @@ export function parseTranscriptionLines(text) {
     date: detectDate(lines),
     warnings,
   };
+}
+
+/**
+ * A readable placeholder for a printed amount that could not be paired with a
+ * product name, e.g. "2 x 0,89 €" -> "Unmatched line (2 x 0,89 €)".
+ */
+function describeCountRow(countRow) {
+  const qty = countRow.quantity;
+  const unit = countRow.unitPriceCents;
+  if (Number.isFinite(qty) && unit != null) {
+    return `Unmatched line (${qty} x ${(unit / 100).toFixed(2)})`;
+  }
+  return 'Unmatched line';
 }
 
 /**

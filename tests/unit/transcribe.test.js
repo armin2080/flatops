@@ -124,3 +124,67 @@ describe('parseTranscriptionLines — amounts without a leading zero', () => {
     expect(sum).toBe(912);
   });
 });
+
+// The exact transcription the vision model produced for a real ALDI receipt.
+// Names are shifted relative to their amounts from the fifth product onward, one
+// product name has no amount at all, and every amount must still be preserved.
+const SHIFTED_NAMES_TEXT = `ALDI
+Luise Glück 30, 44225 Dortmund
+COCA COLA                         1,69 € 2
+PFANDWERT ),25                    0,25 € 2
+CC ZERO/LIGHT/KOFF.FRE             1,69 € 2
+PFANDWERT ),25                    0,25 € 2
+2 x ),99 €                        1,98 € 1
+KARTOFFELCHIPS GESALZE
+3 x ),89 €                        2,67 € 2
+BRINKHOFF PILSENER
+3 x ),25 €                        0,75 € 2
+PFANDWERT ),25
+2 x ),89 €                        1,78 € 1
+VOLLKORNTOAST                     1,99 € 1
+CHAMPIGNON WEISS 400G             0,85 € 1
+FETTARME M.LCH, 1,5%
+2 x ),29 €                        2,58 € 1
+GEFLÜGEL-AFSCHNITT -Q            1,19 € 1
+WRAPS WEIZEN                      2,69 € 1
+GEFLÜGEL-F.EISCHWURST-
+ALDI TALK STARTER SET             9,99 € 0
+ZU ZAHLEN                        30,35 €`;
+
+describe('parseTranscriptionLines — amount conservation', () => {
+  it('reconciles a transcription whose product names are shifted', () => {
+    const r = parseTranscriptionLines(SHIFTED_NAMES_TEXT);
+    const sum = r.items.reduce((s, i) => s + i.lineTotalCents, 0)
+      + r.adjustments.reduce((s, a) => s + a.amountCents, 0);
+    expect(r.printedTotalCents).toBe(3035);
+    expect(sum).toBe(3035);
+  });
+
+  it('keeps all three deposits', () => {
+    const r = parseTranscriptionLines(SHIFTED_NAMES_TEXT);
+    const pfand = r.adjustments.filter((a) => a.kind === 'pfand');
+    expect(pfand.map((a) => a.amountCents).sort()).toEqual([25, 25, 75]);
+  });
+
+  it('never silently drops a printed amount', () => {
+    const r = parseTranscriptionLines(SHIFTED_NAMES_TEXT);
+    // The 1,78 row had no product name to attach to; it must still appear.
+    const unmatched = r.items.find((i) => /unmatched/i.test(i.originalName));
+    expect(unmatched).toBeTruthy();
+    expect(unmatched.lineTotalCents).toBe(178);
+    expect(r.warnings.some((w) => /could not be matched/i.test(w))).toBe(true);
+  });
+
+  it('takes the deposit total from the count row, not its unit price', () => {
+    const r = parseTranscriptionLines(SHIFTED_NAMES_TEXT);
+    const big = r.adjustments.filter((a) => a.kind === 'pfand' && a.amountCents === 75);
+    expect(big).toHaveLength(1);
+  });
+
+  it('excludes the grand total and payment footer from the items', () => {
+    const r = parseTranscriptionLines(SHIFTED_NAMES_TEXT);
+    for (const item of r.items) {
+      expect(item.originalName).not.toMatch(/zu zahlen|mwst|girocard|kartenzahlung/i);
+    }
+  });
+});

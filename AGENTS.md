@@ -46,7 +46,11 @@ and https://blogfork.telegram.org/bots/serverless.
   (`integrations/ocr.js`) is:
     1. vision pass → transcribe the receipt as plain text;
     2. `receipts/transcribe.js` → read the amounts **out of that text** and pair
-       names positionally (pure, deterministic, no `sdk`);
+       names positionally (pure, deterministic, no `sdk`). **Amount conservation
+       is the core invariant: every amount printed on the receipt must appear in
+       exactly one item or adjustment.** An amount whose product name cannot be
+       matched becomes a flagged "Unmatched line" — it is never dropped, because
+       dropping printed money is what made totals wrong;
     3. if the lines don't add up to the printed total, **re-read the image** with
        a hint (a dropped line cannot be recovered from the text);
     4. `receipts/candidates.js` → keep the attempt closest to the printed total.

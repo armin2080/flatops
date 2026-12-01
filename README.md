@@ -48,7 +48,10 @@ handlers/message.js  →  identify sender, dedupe, create pending receipt
 lib/receipts/process.js  →  download image, run the extraction pipeline
         │                    (1) vision pass: transcribe the receipt as text
         │                    (2) deterministic pass: read the amounts straight
-        │                        out of that text (no model arithmetic)
+        │                        out of that text (no model arithmetic).
+        │                        Every printed amount is preserved: one that
+        │                        can't be matched to a product name becomes a
+        │                        flagged "Unmatched line", never dropped
         │                    (3) re-read the image if the lines don't add up
         │                    (4) keep whichever attempt is closest to the
         │                        printed total — the model can never win over a
