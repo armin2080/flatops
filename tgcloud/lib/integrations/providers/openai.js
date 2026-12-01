@@ -5,8 +5,13 @@
 // module stays free of `sdk` imports and remains unit-testable.
 
 import { buildExtractionMessages } from '../prompt.js';
+import { withTimeout } from '../timeout.js';
 
 export const OPENAI_DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+
+// Per-request ceiling. A vision call on a long receipt legitimately takes ~10-20s,
+// so allow generous headroom while still guaranteeing the invocation returns.
+export const REQUEST_TIMEOUT_MS = 45000;
 
 /**
  * Low-level OpenAI-compatible chat completion. Shared by the OpenAI and Groq
@@ -33,14 +38,15 @@ export async function callChatCompletion(fetchImpl, {
   const post = async (body) => {
     let res;
     try {
-      res = await fetchImpl(`${baseUrl}/chat/completions`, {
+      // Bounded per call: a hung provider must never stall the invocation.
+      res = await withTimeout(fetchImpl(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(body),
-      });
+      }), REQUEST_TIMEOUT_MS, `model ${model}`);
     } catch (err) {
       throw new Error(`AI provider request failed: ${err && err.message ? err.message : err}`);
     }

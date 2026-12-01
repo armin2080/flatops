@@ -155,6 +155,10 @@ Not every model can read an image. Verify one before committing to it:
 /testmodel qwen3-omni-30b-a3b-instruct, gemma-4-31b-it
 ```
 
+Each model gets **one** request against your latest receipt, capped at 40s, and a
+run is capped at three models — so the command always answers within roughly a
+minute instead of hanging on a slow or text-only model.
+
 ## Configure the two participants
 
 See `docs/setup.md` for the full, ordered setup. In short:

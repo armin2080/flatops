@@ -20,7 +20,7 @@ import { getShoppingList, addShoppingItems } from '../lib/store/shopping.js';
 import { listChores, evaluateAndRemind } from '../lib/store/chores.js';
 import { deliverResult } from '../lib/bot/render.js';
 import { listModels, isLikelyVision } from '../lib/integrations/models.js';
-import { probeModels } from '../lib/integrations/probe.js';
+import { probeModels, MAX_MODELS } from '../lib/integrations/probe.js';
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -507,11 +507,12 @@ async function handleTestModel(chatId, tgId, arg) {
       text: [
         'Usage: /testmodel <model-id>',
         '',
-        'Runs a real extraction on your latest receipt image with that model and',
-        'reports whether it worked — so you can compare models instead of guessing.',
+        'Reads your latest receipt photo once with that model and reports whether',
+        'it could actually see the image. One request per model, each capped at',
+        `40s, so up to ${MAX_MODELS} models per message.`,
         '',
-        'One model: /testmodel qwen3-omni-30b-a3b-instruct',
-        'Several:  /testmodel model-a, model-b',
+        'One model:  /testmodel qwen3-omni-30b-a3b-instruct',
+        'Compare:    /testmodel qwen3-omni-30b-a3b-instruct, gemma-4-31b-it',
         '',
         'Use /models to see what your provider offers.',
       ].join('\n'),
@@ -519,18 +520,29 @@ async function handleTestModel(chatId, tgId, arg) {
     return;
   }
 
-  const models = arg.split(/[,\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 5);
-  await api.sendMessage({ chat_id: chatId, text: `🧪 Testing ${models.length} model(s) on your latest receipt… this can take a moment.` });
+  const requested = arg.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+  const models = requested.slice(0, MAX_MODELS);
 
-  const results = await probeModels(models);
+  await api.sendMessage({
+    chat_id: chatId,
+    text: `🧪 Reading your latest receipt with ${models.length} model(s)… this can take up to a minute.`,
+  });
+
+  const results = await probeModels(models, undefined);
+
   const lines = results.map((r) => {
     if (r.ok) {
-      const total = r.printedTotalCents != null ? ` · ${formatCents(r.printedTotalCents)}` : '';
-      const sample = r.sample && r.sample.length ? `\n   e.g. ${r.sample.slice(0, 3).join(', ')}` : '';
-      return `✅ ${r.model}\n   ${r.itemCount} items${total} · ${r.elapsedMs}ms${sample}`;
+      const total = r.transcribedTotalCents != null ? ` · printed ${formatCents(r.transcribedTotalCents)}` : '';
+      const sample = r.sample && r.sample.length ? `\n   e.g. ${r.sample.join(', ')}` : '';
+      return `✅ ${r.model}\n   readable · ${r.itemCount} items${total} · ${Math.round(r.elapsedMs / 1000)}s${sample}`;
     }
     return `❌ ${r.model}\n   ${r.error || 'failed'}`;
   });
+
+  if (requested.length > MAX_MODELS) {
+    lines.push('');
+    lines.push(`Only the first ${MAX_MODELS} were tested. Run the command again for the rest.`);
+  }
 
   await api.sendMessage({
     chat_id: chatId,
