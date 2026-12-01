@@ -159,8 +159,22 @@ Not every model can read an image. Verify one before committing to it:
 Each call reads your latest receipt **once**, with **one** model per message. The
 runtime has no `setTimeout` and no `AbortSignal`, so a stuck request cannot be
 interrupted — testing one model at a time means a hang costs one message rather
-than the whole comparison. Send the command again with the next model id to
-compare.
+than the whole comparison. If a probe never finishes, the bot is still healthy:
+just send another command.
+
+Measured on this project's own ALDI receipt (printed €30.35, 11 products +
+three deposits):
+
+| Model | Time | Result |
+|---|---|---|
+| `qwen3-omni-30b-a3b-instruct` | ~8s | 11 products, all three deposits, one flagged line, €1.14 short |
+| `gemma-4-31b-it` | ~20s | 12 rows but five unmatched, deposits merged to €1.25, €2.75 short |
+| `mistral-large-4-1t-a52b` | — | did not answer within the invocation limit |
+
+So **`qwen3-omni-30b-a3b-instruct` is the best choice here**: it is the fastest,
+it preserves the separate deposits, and it leaves the smallest discrepancy. Very
+large Mixture-of-Experts models are slower without being better at reading a
+thermal-receipt photo.
 
 ## Configure the two participants
 

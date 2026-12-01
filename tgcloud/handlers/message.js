@@ -517,6 +517,9 @@ async function handleTestModel(chatId, tgId, arg) {
         'One model per message — the runtime cannot interrupt a stuck request, so',
         'testing several at once risks losing the reply entirely.',
         '',
+        'Very large models (e.g. mistral-large-4-1t-a52b) may never answer; a',
+        'compact multimodal model is both faster and more reliable for receipts.',
+        '',
         'Use /models to see what your provider offers.',
       ].join('\n'),
     });
@@ -528,7 +531,12 @@ async function handleTestModel(chatId, tgId, arg) {
 
   await api.sendMessage({
     chat_id: chatId,
-    text: `🧪 Reading your latest receipt with ${model}…`,
+    text: [
+      `🧪 Reading your latest receipt with ${model}…`,
+      '',
+      'There is no way to cancel this on this platform. If the model stalls, this',
+      'message will never finish — but the bot is fine, just send another command.',
+    ].join('\n'),
   });
 
   const results = await probeModels([model], undefined);
