@@ -257,6 +257,19 @@ export default function ReviewReceipt({ receiptId, onHome }: Props) {
         </button>
       </div>
 
+      {view.receipt.extractionStale && (
+        <div className="banner banner--stale">
+          <strong>⚠️ This reading is out of date.</strong>
+          <div>
+            It was scanned before the receipt reader was improved, so the numbers below
+            may not match what the photo actually says. Re-scan to update it.
+          </div>
+          <button className="btn btn--primary btn--block" disabled={rescanning} onClick={handleRescan}>
+            {rescanning ? 'Re-reading the photo…' : '🔄 Update to the latest reading'}
+          </button>
+        </div>
+      )}
+
       {error && <div className="banner banner--error">{error}</div>}
 
       <section className="card card--meta">

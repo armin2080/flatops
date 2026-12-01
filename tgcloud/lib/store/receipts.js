@@ -13,6 +13,7 @@ import { suggestAllocation, buildPreferenceMap, preferenceRowFromAllocation } fr
 import { receiptResponsibility, computeBalance } from '../ledger/ledger.js';
 import { calculatedTotalCents, discrepancyCents } from '../receipts/reconcile.js';
 import { normalizeCategory, categoryList } from '../analytics/categories.js';
+import { EXTRACTION_VERSION, isStaleExtraction } from '../receipts/version.js';
 import { getOrderedParticipants } from '../security/auth.js';
 import { getSettlements } from './balance.js';
 
@@ -143,6 +144,13 @@ export async function loadReceiptView(receiptId) {
       submittedById: receipt.submittedById,
       error: receipt.error,
       warnings: receipt.warnings || [],
+      // Staleness: the rows were produced by an older pipeline, so the numbers
+      // shown may differ from what the current code would read. The Mini App
+      // surfaces this so a stale extraction is never mistaken for a new bug.
+      extractionVersion: receipt.extractionVersion ?? null,
+      extractionStale:
+        receipt.status === STATUS.AWAITING_REVIEW && isStaleExtraction(receipt.extractionVersion),
+      latestExtractionVersion: EXTRACTION_VERSION,
     },
     items: itemsView,
     adjustments: adjsView,

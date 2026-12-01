@@ -49,6 +49,8 @@ export const receipts = table('receipts', {
   error: text('error'),
   retryCount: integer('retry_count').notNull().default(0),
   duplicateOfId: integer('duplicate_of_id'),
+  // Which extraction pipeline produced the stored rows (see receipts/version.js).
+  extractionVersion: integer('extraction_version'),
   createdAt: integer('created_at').notNull().default(sql`(unixepoch())`),
   processedAt: integer('processed_at'),
   confirmedAt: integer('confirmed_at'),

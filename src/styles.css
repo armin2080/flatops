@@ -720,3 +720,19 @@ code {
 .rescan-row {
   margin-bottom: 12px;
 }
+
+/* Prominent prompt when a receipt's stored reading predates the current pipeline */
+.banner--stale {
+  background: rgba(255, 149, 0, 0.14);
+  border: 1px solid rgba(255, 149, 0, 0.45);
+  color: var(--text);
+}
+
+.banner--stale strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.banner--stale .btn {
+  margin-top: 10px;
+}

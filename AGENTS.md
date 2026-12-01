@@ -35,7 +35,7 @@ and https://blogfork.telegram.org/bots/serverless.
 - `tgcloud/lib/` — shared code. **Pure business logic must not import `sdk`** so
   it can be unit-tested locally (see `money.js`, `allocation/`, `ledger/`,
   `analytics/`, `chores/`, `receipts/reconcile.js`, `receipts/validate.js`,
-  `receipts/parse.js`, `receipts/transcribe.js`,
+  `receipts/parse.js`, `receipts/transcribe.js`, `receipts/version.js`,
   `receipts/fingerprint.js`).
 - `tgcloud/lib/store/` — DB access (imports `sdk`); wires pure logic to SQLite.
 - `tgcloud/lib/security/` — identity/authorization and settings/secrets.
@@ -59,6 +59,11 @@ and https://blogfork.telegram.org/bots/serverless.
   produced totals that were wrong but plausible — recomputed line totals, VAT-class
   digits as quantities, and dropped lines. Do not reintroduce multi-candidate
   ranking either; getting that priority right proved harder than avoiding it.
+- **Bump `receipts/version.js` whenever extraction changes behaviour.** Stored
+  rows live forever, so a receipt extracted by older code keeps displaying its old
+  (wrong) numbers — indistinguishable from a fresh bug. The stored version lets the
+  Mini App flag a stale reading and offer a re-scan. If you change the parser and
+  do not bump the version, old receipts will silently look broken.
 - `receipts/validate.js` enforces receipt-format invariants: ignore VAT/payment
   metadata, **never merge deposits that share an amount** (a receipt legitimately
   has several 0,25 € deposits), never treat a count row as a product, don't read

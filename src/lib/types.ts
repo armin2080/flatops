@@ -72,6 +72,9 @@ export interface ReceiptView {
     submittedById: number | null;
     error: string | null;
     warnings: string[];
+    extractionVersion: number | null;
+    extractionStale: boolean;
+    latestExtractionVersion: number;
   };
   items: ReceiptItem[];
   adjustments: Adjustment[];

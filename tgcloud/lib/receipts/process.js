@@ -11,6 +11,7 @@ import { receipts, receiptItems, adjustments } from '../../schema.js';
 import { hashBytes, semanticFingerprint } from './fingerprint.js';
 import { extractReceipt } from '../integrations/ocr.js';
 import { calculatedTotalCents, discrepancyCents } from './reconcile.js';
+import { EXTRACTION_VERSION } from './version.js';
 import { loadSettings } from '../security/config.js';
 import { getParticipantByTgId } from '../security/auth.js';
 
@@ -145,6 +146,7 @@ export async function processReceiptImage(receiptId, providedBytes, mimeType) {
         warnings: extraction.warnings,
         status: 'awaiting_review',
         processedAt: now(),
+        extractionVersion: EXTRACTION_VERSION,
         error: null,
       })
       .where(eq(receipts.id, receiptId))
