@@ -9,11 +9,9 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildTranscribeMessages, buildParseMessages } from '../tgcloud/lib/integrations/prompt.js';
+import { buildTranscribeMessages, buildTranslateMessages } from '../tgcloud/lib/integrations/prompt.js';
 import { parseModelOutput } from '../tgcloud/lib/receipts/parse.js';
-import { normalizeExtraction } from '../tgcloud/lib/receipts/validate.js';
 import { parseTranscriptionLines } from '../tgcloud/lib/receipts/transcribe.js';
-import { calculatedTotalCents, discrepancyCents } from '../tgcloud/lib/receipts/reconcile.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -58,64 +56,43 @@ const b64 = readFileSync(imgPath).toString('base64');
 const ext = imgPath.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
 const mime = `image/${ext}`;
 
-// Mirrors tgcloud/lib/integrations/ocr.js: collect candidates and pick the one
-// whose lines come closest to the printed total.
-const candidates = [];
-function addCandidate(result, source) {
-  if (!result || !result.ok || !result.items || result.items.length === 0) return;
-  const calc = result.items.reduce((s, i) => s + i.lineTotalCents, 0)
-    + result.adjustments.reduce((s, a) => s + a.amountCents, 0);
-  const off = Math.round(result.totalCents || 0) - calc;
-  candidates.push({ result, source, off: Math.abs(off) });
-  console.log(`   ${source}: ${result.items.length} items, printed ${fmt(result.totalCents)}, sum ${fmt(calc)}, off ${fmt(off)}`);
-}
-
-function detResult(transcription) {
-  const parsed = parseTranscriptionLines(transcription);
-  if (!parsed.printedTotalCents || parsed.items.length === 0) return null;
-  return {
-    ok: true, store: parsed.store || '', date: parsed.date || '',
-    totalCents: parsed.printedTotalCents,
-    items: parsed.items.map((i) => ({ ...i, englishName: '' })),
-    adjustments: parsed.adjustments, warnings: parsed.warnings,
-  };
-}
-
-async function modelParse(transcription) {
-  try {
-    const t = await chat(buildParseMessages(transcription));
-    return normalizeExtraction(parseModelOutput(t));
-  } catch { return null; }
-}
-
+// Mirrors tgcloud/lib/integrations/ocr.js: read the image once, then read the
+// amounts out of the text. The model never structures the receipt.
 console.log('→ reading the image…');
-const t1 = await chat(buildTranscribeMessages(b64, mime));
-console.log(`   ${t1.split('\n').length} lines`);
-addCandidate(detResult(t1), 'deterministic #1');
+const transcription = await chat(buildTranscribeMessages(b64, mime));
+console.log(`   ${transcription.split('\n').length} lines`);
 
-if (!candidates.some((c) => c.off === 0)) {
-  addCandidate(await modelParse(t1), 'model #1');
-
-  if (!candidates.some((c) => c.off === 0)) {
-    console.log('→ re-reading the image with a hint…');
-    const hint = 'Your previous reading did not add up to the printed total. Re-read the receipt very carefully and reproduce EVERY printed row, including short rows in the middle of the receipt. Do not merge a product name with a quantity or price row.';
-    const t2 = await chat(buildTranscribeMessages(b64, mime, hint));
-    console.log(`   ${t2.split('\n').length} lines`);
-    addCandidate(detResult(t2), 'deterministic #2');
-    if (!candidates.some((c) => c.off === 0)) {
-      addCandidate(await modelParse(t2), 'model #2');
-    }
-  }
-}
-
-candidates.sort((a, b) => a.off - b.off);
-const winner = candidates[0];
-if (!winner) {
-  console.error('no usable result');
+const parsed = parseTranscriptionLines(transcription);
+if (!parsed.printedTotalCents || parsed.items.length === 0) {
+  console.error('nothing usable in the transcription — the production pipeline would fall back to a single-shot call');
   process.exit(1);
 }
-console.log(`\n→ winner: ${winner.source}`);
-report(winner.result);
+
+const items = parsed.items.map((i) => ({ ...i, englishName: '' }));
+const calc = items.reduce((a, i) => a + i.lineTotalCents, 0)
+  + parsed.adjustments.reduce((a, x) => a + x.amountCents, 0);
+const off = parsed.printedTotalCents - calc;
+console.log(`   parsed ${items.length} items, printed ${fmt(parsed.printedTotalCents)}, sum ${fmt(calc)}, off ${fmt(off)}`);
+
+// Translations, exactly as production does (text-only, cannot affect amounts).
+try {
+  const raw = await chat(buildTranslateMessages(items.map((i) => i.originalName)));
+  const map = parseModelOutput(raw) || {};
+  for (const it of items) {
+    const en = map[it.originalName] || map[it.originalName.trim()];
+    if (typeof en === 'string') it.englishName = en;
+  }
+} catch (err) {
+  console.log('   (translation pass failed:', err.message, ')');
+}
+
+report({
+  store: parsed.store || '',
+  totalCents: parsed.printedTotalCents,
+  items,
+  adjustments: parsed.adjustments,
+  warnings: parsed.warnings,
+});
 
 function report(r) {
   const c = r.items.reduce((a, i) => a + i.lineTotalCents, 0)

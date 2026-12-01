@@ -35,7 +35,7 @@ and https://blogfork.telegram.org/bots/serverless.
 - `tgcloud/lib/` — shared code. **Pure business logic must not import `sdk`** so
   it can be unit-tested locally (see `money.js`, `allocation/`, `ledger/`,
   `analytics/`, `chores/`, `receipts/reconcile.js`, `receipts/validate.js`,
-  `receipts/parse.js`, `receipts/transcribe.js`, `receipts/candidates.js`,
+  `receipts/parse.js`, `receipts/transcribe.js`,
   `receipts/fingerprint.js`).
 - `tgcloud/lib/store/` — DB access (imports `sdk`); wires pure logic to SQLite.
 - `tgcloud/lib/security/` — identity/authorization and settings/secrets.
@@ -44,7 +44,7 @@ and https://blogfork.telegram.org/bots/serverless.
   processing to change a provider.
 - **Receipt extraction must never let a model do the arithmetic.** The pipeline
   (`integrations/ocr.js`) is:
-    1. vision pass → transcribe the receipt as plain text;
+    1. read the image **once**, as plain text;
     2. `receipts/transcribe.js` → read the amounts **out of that text** and pair
        names positionally (pure, deterministic, no `sdk`). **Amount conservation
        is the core invariant: every amount printed on the receipt must appear in
@@ -53,17 +53,12 @@ and https://blogfork.telegram.org/bots/serverless.
        dropping printed money is what made totals wrong. A price printed on both
        the count row **and** the name row is counted once (adjacent-duplicate
        suppression), never twice. The store header must never be given an amount;
-    3. if the lines don't add up to the printed total, **re-read the image** with
-       a hint (a dropped line cannot be recovered from the text);
-    4. `receipts/candidates.js` → rank attempts by: **exact reconciliation first**,
-       then fewest unmatched lines, then closest total, then deterministic source.
-       Reconciliation must dominate — a parse that silently loses money is worse
-       than one that preserves it and flags a line for review. (Ranking by orphan
-       count *before* reconciliation inverted this and let a model parse that
-       dropped 4,47 € beat an exact parse.)
-  Do not collapse this back into one "image → JSON" call. That shape is what
-  caused VAT lines to be counted as discounts, quantity rows to attach to the
-  wrong product, and line totals to be recomputed instead of copied.
+    3. translate the product names with a text-only call (it cannot affect money).
+  The model is **not** asked to structure the receipt or to compute anything.
+  Do not reintroduce a "model parses the receipt into JSON" path: it repeatedly
+  produced totals that were wrong but plausible — recomputed line totals, VAT-class
+  digits as quantities, and dropped lines. Do not reintroduce multi-candidate
+  ranking either; getting that priority right proved harder than avoiding it.
 - `receipts/validate.js` enforces receipt-format invariants: ignore VAT/payment
   metadata, **never merge deposits that share an amount** (a receipt legitimately
   has several 0,25 € deposits), never treat a count row as a product, don't read

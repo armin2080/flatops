@@ -46,23 +46,22 @@ handlers/message.js  →  identify sender, dedupe, create pending receipt
         │
         ▼
 lib/receipts/process.js  →  download image, run the extraction pipeline
-        │                    (1) vision pass: transcribe the receipt as text
-        │                    (2) deterministic pass: read the amounts straight
-        │                        out of that text (no model arithmetic).
-        │                        Every printed amount is preserved: one that
-        │                        can't be matched to a product name becomes a
-        │                        flagged "Unmatched line", never dropped. A price
-        │                        printed on both the count row and the name row is
-        │                        counted once, not twice
-        │                    (3) re-read the image if the lines don't add up
-        │                    (4) keep the attempt that reconciles exactly first,
-        │                        then the fewest unmatched lines, then the
-        │                        closest total — a parse that loses money is
-        │                        never preferred over one that flags a line
+        │                    (1) read the image ONCE, as plain text
+        │                    (2) read the amounts out of that text
+        │                        deterministically — the model never structures
+        │                        the receipt and never does arithmetic. Every
+        │                        printed amount is preserved: one that can't be
+        │                        matched to a product name becomes a flagged
+        │                        "Unmatched line", never dropped. A price printed
+        │                        on both the count row and the name row counts once
+        │                    (3) translate the product names (text-only call, it
+        │                        can't affect an amount)
+        │                    If the reading yields nothing usable, fall back to a
+        │                    single-shot extraction so an upload never just fails.
         ▼
-lib/receipts/validate.js →  normalise to cents, preserve German, translate,
-                             mark uncertainty, separate unit price / line total,
-                             drop VAT/payment lines, never merge deposits
+lib/receipts/validate.js →  normalise to cents, mark uncertainty, separate unit
+                             price from line total, drop VAT/payment lines, never
+                             merge deposits that share an amount
         │
         ▼
 bot sends "Review receipt" button (web_app) →  Mini App
@@ -185,9 +184,8 @@ actually says against what FlatOps extracted:
 node scripts/transcribe.mjs receipt.jpg
 ```
 
-`scripts/probe-pipeline.mjs` runs the whole extraction pipeline locally
-(transcribe → deterministic parse → model parse → repair) and prints the result
-with its discrepancy:
+`scripts/probe-pipeline.mjs` runs the same pipeline locally (read the image →
+deterministic parse → translation) and prints every line with its discrepancy:
 
 ```bash
 node scripts/probe-pipeline.mjs receipt.jpg

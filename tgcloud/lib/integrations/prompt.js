@@ -142,3 +142,25 @@ export function buildExtractionMessages(extraInstruction) {
     { role: 'user', content: [{ type: 'text', text }] },
   ];
 }
+
+/**
+ * Stage 3 messages: translate product names. Text-only, and it returns nothing
+ * but translations, so it can never influence an amount.
+ *
+ * @param {string[]} names the German product names from the parsed receipt.
+ */
+export function buildTranslateMessages(names) {
+  const list = (names || []).filter(Boolean).map((n) => `- ${n}`).join('\n');
+  const text = `Translate these German supermarket product names into short, natural English (2-4 words each).
+
+Return ONLY a JSON object mapping each German name EXACTLY as given to its English translation. No other keys, no commentary.
+
+${list}`;
+  return [
+    {
+      role: 'system',
+      content: 'You translate German product names into English. Reply with a single JSON object and nothing else.',
+    },
+    { role: 'user', content: [{ type: 'text', text }] },
+  ];
+}
