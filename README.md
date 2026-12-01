@@ -55,9 +55,10 @@ lib/receipts/process.js  →  download image, run the extraction pipeline
         │                        printed on both the count row and the name row is
         │                        counted once, not twice
         │                    (3) re-read the image if the lines don't add up
-        │                    (4) keep the attempt with the fewest unmatched lines,
-        │                        then the closest to the printed total — a model
-        │                        parse can never win over a better parse
+        │                    (4) keep the attempt that reconciles exactly first,
+        │                        then the fewest unmatched lines, then the
+        │                        closest total — a parse that loses money is
+        │                        never preferred over one that flags a line
         ▼
 lib/receipts/validate.js →  normalise to cents, preserve German, translate,
                              mark uncertainty, separate unit price / line total,

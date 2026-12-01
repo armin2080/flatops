@@ -74,3 +74,63 @@ describe('bestCandidate', () => {
     expect(bestCandidate([null, null])).toBeNull();
   });
 });
+
+describe('bestCandidate — reconciliation must beat a clean-looking wrong answer', () => {
+  function attemptWithOrphans({ totalCents, items, orphans = 0, adjustments = [] }) {
+    const built = attempt({ totalCents, items, adjustments });
+    let flagged = 0;
+    for (const item of built.items) {
+      if (flagged < orphans) {
+        item.isUnmatched = true;
+        flagged += 1;
+      }
+    }
+    return built;
+  }
+
+  it('prefers an exact parse with flagged lines over a wrong parse with none', () => {
+    // Production case: the model produced a clean-looking 25,88 against a printed
+    // 30,35 (nothing flagged), while the deterministic parse reconciled exactly
+    // but had to flag three unmatched lines. Picking the model silently lost
+    // 4,47 EUR — the exact parse must win.
+    // Deterministic: every euro accounted for (sums to 3035) but three lines
+    // could not be named. Model: sums to 2588 with nothing flagged.
+    const deterministic = toCandidate(
+      attemptWithOrphans({ totalCents: 3035, items: [1500, 1000, 535], orphans: 3 }),
+      'deterministic',
+    );
+    const model = toCandidate(
+      attemptWithOrphans({ totalCents: 3035, items: [2588], orphans: 0 }),
+      'model',
+    );
+
+    const best = bestCandidate([model, deterministic]);
+    expect(best.source).toBe('deterministic');
+    expect(best.result.items.reduce((s, i) => s + i.lineTotalCents, 0)).toBe(3035);
+  });
+
+  it('prefers the exact parse even when it has more flagged lines', () => {
+    const exactWithOrphans = toCandidate(
+      attemptWithOrphans({ totalCents: 1000, items: [600, 400], orphans: 2 }),
+      'deterministic',
+    );
+    const inexactClean = toCandidate(
+      attemptWithOrphans({ totalCents: 1000, items: [800], orphans: 0 }),
+      'model',
+    );
+    expect(bestCandidate([inexactClean, exactWithOrphans]).source).toBe('deterministic');
+  });
+
+  it('among exact parses, prefers the one with fewer flagged lines', () => {
+    const fewOrphans = toCandidate(attemptWithOrphans({ totalCents: 1000, items: [600, 400], orphans: 1 }), 'deterministic');
+    const manyOrphans = toCandidate(attemptWithOrphans({ totalCents: 1000, items: [600, 400], orphans: 2 }), 'deterministic-reread');
+    expect(bestCandidate([manyOrphans, fewOrphans]).source).toBe('deterministic');
+    expect(bestCandidate([fewOrphans, manyOrphans]).source).toBe('deterministic');
+  });
+
+  it('among inexact parses, prefers the closer one', () => {
+    const close = toCandidate(attemptWithOrphans({ totalCents: 1000, items: [970] }), 'deterministic');
+    const far = toCandidate(attemptWithOrphans({ totalCents: 1000, items: [800] }), 'model');
+    expect(bestCandidate([far, close]).source).toBe('deterministic');
+  });
+});

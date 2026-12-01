@@ -46,9 +46,16 @@ export function isReconciled(candidate) {
 }
 
 /**
- * The best candidate: fewest unmatched lines first, then closest to the printed
- * total, preferring a deterministic source on a tie. Returns null when there is
- * nothing usable.
+ * The best candidate.
+ *
+ * Priority, in order:
+ *   1. it reconciles exactly with the printed total (off === 0);
+ *   2. it has the fewest unmatched lines;
+ *   3. it came from the deterministic parse.
+ *
+ * Reconciliation must dominate. A parse that loses money is always worse than
+ * one that preserves every euro, even if the preserving parse had to flag some
+ * lines as unmatched — flagging is honest, losing money is not.
  */
 export function bestCandidate(candidates) {
   let best = null;
@@ -58,15 +65,29 @@ export function bestCandidate(candidates) {
       best = c;
       continue;
     }
+
+    // 1. An exact reconciliation always wins over an inexact one.
+    const cExact = c.off === 0;
+    const bestExact = best.off === 0;
+    if (cExact !== bestExact) {
+      if (cExact) best = c;
+      continue;
+    }
+
+    // 2. Fewer unmatched lines is better.
     if ((c.orphans || 0) < (best.orphans || 0)) {
       best = c;
       continue;
     }
     if ((c.orphans || 0) > (best.orphans || 0)) continue;
+
+    // 3. Closer to the printed total.
     if (c.off < best.off) {
       best = c;
       continue;
     }
+
+    // 4. Deterministic over model.
     if (c.off === best.off && isDeterministic(c) && !isDeterministic(best)) {
       best = c;
     }

@@ -55,10 +55,12 @@ and https://blogfork.telegram.org/bots/serverless.
        suppression), never twice. The store header must never be given an amount;
     3. if the lines don't add up to the printed total, **re-read the image** with
        a hint (a dropped line cannot be recovered from the text);
-    4. `receipts/candidates.js` → keep the attempt with the **fewest unmatched
-       lines**, then the closest to the printed total. Because conservation makes
-       the offset zero for any deterministic parse, the orphan count — not the
-       offset — is what separates a good parse from a poor one.
+    4. `receipts/candidates.js` → rank attempts by: **exact reconciliation first**,
+       then fewest unmatched lines, then closest total, then deterministic source.
+       Reconciliation must dominate — a parse that silently loses money is worse
+       than one that preserves it and flags a line for review. (Ranking by orphan
+       count *before* reconciliation inverted this and let a model parse that
+       dropped 4,47 € beat an exact parse.)
   Do not collapse this back into one "image → JSON" call. That shape is what
   caused VAT lines to be counted as discounts, quantity rows to attach to the
   wrong product, and line totals to be recomputed instead of copied.
