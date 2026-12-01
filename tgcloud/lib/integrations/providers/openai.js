@@ -5,12 +5,14 @@
 // module stays free of `sdk` imports and remains unit-testable.
 
 import { buildExtractionMessages } from '../prompt.js';
-import { withTimeout } from '../timeout.js';
+import { withTimeout } from '../runtime.js';
 
 export const OPENAI_DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 
-// Per-request ceiling. A vision call on a long receipt legitimately takes ~10-20s,
-// so allow generous headroom while still guaranteeing the invocation returns.
+// Intended per-request ceiling. NOTE: the Telegram Serverless isolate has no
+// setTimeout, so `withTimeout` cannot actually enforce this there — see
+// `../runtime.js`. It is kept because it is a real bound when the modules run
+// under Node (tests) and it documents the intent.
 export const REQUEST_TIMEOUT_MS = 45000;
 
 /**
@@ -38,7 +40,8 @@ export async function callChatCompletion(fetchImpl, {
   const post = async (body) => {
     let res;
     try {
-      // Bounded per call: a hung provider must never stall the invocation.
+      // Bounded where the runtime allows it (Node/tests); a no-op on Serverless,
+      // which has no timer — see ../runtime.js.
       res = await withTimeout(fetchImpl(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {

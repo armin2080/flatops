@@ -502,17 +502,20 @@ async function handleTestModel(chatId, tgId, arg) {
   const p = await requireAdmin(chatId, tgId);
   if (!p) return;
   if (!arg) {
+    const current = (await loadSettings()).aiModel || '(default)';
     await api.sendMessage({
       chat_id: chatId,
       text: [
         'Usage: /testmodel <model-id>',
         '',
         'Reads your latest receipt photo once with that model and reports whether',
-        'it could actually see the image. One request per model, each capped at',
-        `40s, so up to ${MAX_MODELS} models per message.`,
+        'it could actually see the image.',
         '',
-        'One model:  /testmodel qwen3-omni-30b-a3b-instruct',
-        'Compare:    /testmodel qwen3-omni-30b-a3b-instruct, gemma-4-31b-it',
+        `Current model: ${current}`,
+        `Quick check:   /testmodel ${current}`,
+        '',
+        'One model per message — the runtime cannot interrupt a stuck request, so',
+        'testing several at once risks losing the reply entirely.',
         '',
         'Use /models to see what your provider offers.',
       ].join('\n'),
@@ -521,14 +524,14 @@ async function handleTestModel(chatId, tgId, arg) {
   }
 
   const requested = arg.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
-  const models = requested.slice(0, MAX_MODELS);
+  const model = requested[0];
 
   await api.sendMessage({
     chat_id: chatId,
-    text: `🧪 Reading your latest receipt with ${models.length} model(s)… this can take up to a minute.`,
+    text: `🧪 Reading your latest receipt with ${model}…`,
   });
 
-  const results = await probeModels(models, undefined);
+  const results = await probeModels([model], undefined);
 
   const lines = results.map((r) => {
     if (r.ok) {
@@ -539,14 +542,16 @@ async function handleTestModel(chatId, tgId, arg) {
     return `❌ ${r.model}\n   ${r.error || 'failed'}`;
   });
 
-  if (requested.length > MAX_MODELS) {
+  if (requested.length > 1) {
+    const rest = requested.slice(1);
     lines.push('');
-    lines.push(`Only the first ${MAX_MODELS} were tested. Run the command again for the rest.`);
+    lines.push(`Tested one model. For the rest, send:`);
+    for (const m of rest.slice(0, 4)) lines.push(`/testmodel ${m}`);
   }
 
   await api.sendMessage({
     chat_id: chatId,
-    text: ['🧪 Model test results', '', ...lines].join('\n'),
+    text: ['🧪 Model test result', '', ...lines].join('\n'),
   });
 }
 

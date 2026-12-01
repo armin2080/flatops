@@ -152,12 +152,15 @@ Provider presets (base URL is built in, so `/setbaseurl` is not needed):
 Not every model can read an image. Verify one before committing to it:
 
 ```
-/testmodel qwen3-omni-30b-a3b-instruct, gemma-4-31b-it
+/testmodel qwen3-omni-30b-a3b-instruct
+/testmodel gemma-4-31b-it
 ```
 
-Each model gets **one** request against your latest receipt, capped at 40s, and a
-run is capped at three models — so the command always answers within roughly a
-minute instead of hanging on a slow or text-only model.
+Each call reads your latest receipt **once**, with **one** model per message. The
+runtime has no `setTimeout` and no `AbortSignal`, so a stuck request cannot be
+interrupted — testing one model at a time means a hang costs one message rather
+than the whole comparison. Send the command again with the next model id to
+compare.
 
 ## Configure the two participants
 

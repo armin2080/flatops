@@ -36,18 +36,24 @@ and https://blogfork.telegram.org/bots/serverless.
   it can be unit-tested locally (see `money.js`, `allocation/`, `ledger/`,
   `analytics/`, `chores/`, `receipts/reconcile.js`, `receipts/validate.js`,
   `receipts/parse.js`, `receipts/transcribe.js`, `receipts/version.js`,
-  `integrations/timeout.js`, `integrations/vision.js`,
+  `integrations/runtime.js`, `integrations/vision.js`,
   `receipts/fingerprint.js`).
 - `tgcloud/lib/store/` — DB access (imports `sdk`); wires pure logic to SQLite.
 - `tgcloud/lib/security/` — identity/authorization and settings/secrets.
 - `tgcloud/lib/integrations/` — AI provider adapters. Add a new provider in
   `providers/` and register it in `ocr.js`'s `CHAT` map; never change receipt
   processing to change a provider.
-- **Every provider request must be time-bounded** (`integrations/timeout.js`).
-  A hanging provider otherwise blocks the invocation and the bot simply never
-  answers; this happened with `/testmodel`, which then ran a full pipeline per
-  model with no ceiling. Diagnostic commands must also make one call per item and
-  respect a total budget.
+- **The runtime has NO `setTimeout`, `AbortSignal`/`AbortController` or
+  `performance`** — only `Promise` and `Date`. Verified on the platform, see
+  `integrations/runtime.js`. Consequences: a timeout **cannot** be implemented in
+  user code (there is no timer to race, and no way to abort a request), so a stuck
+  provider holds the invocation until the platform ends it. `withTimeout` exists
+  but is a no-op there. Calling `setTimeout` directly crashes the module — that is
+  how `/testmodel` failed with "setTimeout is not defined".
+- **Therefore limit the number of outbound calls per update.** A hung call costs
+  one step, so batch nothing: `/testmodel` tests exactly one model per message
+  rather than N. Do not build multi-item diagnostic commands that assume they can
+  be interrupted.
 - **Receipt extraction must never let a model do the arithmetic.** The pipeline
   (`integrations/ocr.js`) is:
     1. read the image **once**, as plain text;

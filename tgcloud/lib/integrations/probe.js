@@ -1,14 +1,15 @@
 // integrations/probe.js — test whether a model can actually read a receipt photo.
 //
 // Model catalogues change constantly and not every "big" model accepts images.
-// Rather than guessing, this makes ONE bounded request per model against a real
-// stored receipt and reports what came back.
+// Rather than guessing, this reads a real stored receipt once with one model and
+// reports what came back.
 //
 // Design constraints learned the hard way:
-//   - one provider call per model, not the full pipeline (which is two calls), so
-//     N models cost N calls rather than 2N;
-//   - every call is bounded, and the whole run has a budget, because a hanging
-//     model used to stall the bot indefinitely;
+//   - ONE provider call per invocation. The runtime has no setTimeout (see
+//     runtime.js), so a hung request cannot be timed out — it holds the whole
+//     invocation until the platform ends it. Doing one model per message means a
+//     hang costs one message, not the entire comparison;
+//   - one transcription request, not the full pipeline (which is two calls);
 //   - a model that cannot read the image fails fast and clearly instead of being
 //     retried.
 
@@ -23,13 +24,15 @@ import { completeChat as groqChat } from './providers/groq.js';
 import { buildTranscribeMessages } from './prompt.js';
 import { parseTranscriptionLines } from '../receipts/transcribe.js';
 import { loadSettings } from '../security/config.js';
-import { withTimeout } from './timeout.js';
+import { withTimeout } from './runtime.js';
 
-// Hard ceiling for a single probe, and for the whole run. Together these keep a
-// multi-model comparison inside one invocation's time budget.
+// Intended per-request ceiling — enforced under Node/tests, a no-op on Serverless
+// (no setTimeout). Kept for documentation and local testing.
 const PER_MODEL_TIMEOUT_MS = 40000;
-const TOTAL_BUDGET_MS = 100000;
-const MAX_MODELS = 3;
+
+// One model per message. Since a hang cannot be bounded on this runtime, this is
+// the only lever that limits exposure: a stuck model costs one message.
+const MAX_MODELS = 1;
 
 const CHATTERS = {
   openai: completeChat,
@@ -117,37 +120,26 @@ export async function probeModel(model, receiptId) {
 }
 
 /**
- * Probe several models in sequence, respecting the total time budget.
+ * Probe the requested models, one per invocation.
  *
- * @param {string[]} models requested model ids (capped to MAX_MODELS).
+ * Only the first model is run: a hung provider cannot be timed out on this
+ * runtime, so exposing more than one call per update risks losing the whole
+ * message. Callers should tell the user to repeat the command for the rest.
+ *
+ * @param {string[]} models requested model ids (only the first is used).
  * @param {number} [receiptId] optional specific receipt to read.
  */
 export async function probeModels(models, receiptId) {
   const list = (models || []).filter(Boolean).slice(0, MAX_MODELS);
-  const results = [];
-  const startedAt = Date.now();
+  if (list.length === 0) return [];
 
-  for (const model of list) {
-    const spent = Date.now() - startedAt;
-    if (spent >= TOTAL_BUDGET_MS) {
-      results.push({
-        model,
-        ok: false,
-        error: 'Skipped — the time budget for one message was already used up.',
-      });
-      continue;
-    }
-
-    // Give this model whatever is left of the budget, never more than its cap.
-    const remaining = Math.min(PER_MODEL_TIMEOUT_MS, TOTAL_BUDGET_MS - spent);
-    results.push(await withTimeout(
-      probeModel(model, receiptId),
-      remaining,
-      `model ${model}`,
-    ).catch((err) => ({ model, ok: false, error: String(err && err.message || err) })));
+  const model = list[0];
+  try {
+    const result = await withTimeout(probeModel(model, receiptId), PER_MODEL_TIMEOUT_MS, `model ${model}`);
+    return [result];
+  } catch (err) {
+    return [{ model, ok: false, error: String(err && err.message || err) }];
   }
-
-  return results;
 }
 
 export { MAX_MODELS };
