@@ -552,18 +552,27 @@ async function handleModels(chatId, tgId) {
 
   const vision = ids.filter(isLikelyVision);
   const others = ids.filter((id) => !isLikelyVision(id));
-  const parts = [];
+  const current = (await loadSettings()).aiModel || '(default)';
+
+  const parts = [`Current model: ${current}`, ''];
+
   if (vision.length) {
-    parts.push('👁️ Likely vision-capable models (pick one of these):');
-    parts.push(...vision.map((id) => `• ${id}`));
+    parts.push('👁️ Possibly vision-capable — receipts need one of these:');
+    for (const id of vision) parts.push(`${id === current ? '▶' : '•'} ${id}`);
   } else {
-    parts.push('👁️ No obviously vision-capable model found — check the list below.');
+    parts.push('👁️ No model here looks vision-capable. Receipts need image input.');
   }
+
+  if (others.length) {
+    parts.push('');
+    parts.push('Other models (text-only — cannot read a receipt photo):');
+    parts.push(...others.slice(0, 30).map((id) => `• ${id}`));
+  }
+
   parts.push('');
-  parts.push('All models your key can access:');
-  parts.push(...others.slice(0, 30).map((id) => `• ${id}`));
-  parts.push('');
-  parts.push('Set one with: /setmodel <id>');
+  parts.push('This list is a heuristic. The only reliable test is running one:');
+  parts.push('/testmodel <id>  —  extracts your latest receipt with that model');
+  parts.push('/setmodel <id>   —  apply it once it works');
   await api.sendMessage({ chat_id: chatId, text: parts.join('\n') });
 }
 

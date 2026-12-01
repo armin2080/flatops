@@ -43,11 +43,6 @@ export async function listModels(settings) {
     .sort();
 }
 
-/**
- * Heuristic: does this model id likely accept image input (vision)?
- * Used only to order the `/models` list; the authoritative signal is trying the
- * model with a real receipt.
- */
-export function isLikelyVision(id) {
-  return /vision|vl|llama-4|qwen3\.8|qwen3-vl|qwen2\.5-vl|multimodal|gemini|gpt-4o|4o-mini|pixtral|qwen-vl/i.test(id);
-}
+// Re-exported so existing imports keep working; the implementation lives in the
+// pure, unit-tested `vision.js`.
+export { isLikelyVision } from './vision.js';
