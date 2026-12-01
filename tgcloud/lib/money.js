@@ -43,6 +43,15 @@ export function parseMoneyToCents(input) {
     .replace(/\b(?:EUR|eur|Euro|euro|CHF|USD|GBP)\b/g, '');
 
   if (s === '') return null;
+
+  // Repair common OCR digit confusions. Thermal receipts are dot-matrix and the
+  // text extraction regularly renders "0" as ")" (e.g. "),25" for "0,25") and
+  // occasionally "O"/"o" or "l"/"I" for 0 and 1. Only do this when the remainder
+  // is otherwise purely numeric, so real text is never mangled.
+  if (/[)OolI|]/.test(s) && /^[0-9.,)OolI|]+$/.test(s)) {
+    s = s.replace(/[)Oo]/g, '0').replace(/[lI|]/g, '1');
+  }
+
   if (!/^[0-9.,]+$/.test(s)) return null;
 
   const commaCount = (s.match(/,/g) || []).length;

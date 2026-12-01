@@ -175,7 +175,15 @@ actually says against what FlatOps extracted:
 node scripts/transcribe.mjs receipt.jpg
 ```
 
-It is a local developer tool only — nothing in `scripts/` is deployed.
+`scripts/probe-pipeline.mjs` runs the whole extraction pipeline locally
+(transcribe → deterministic parse → model parse → repair) and prints the result
+with its discrepancy:
+
+```bash
+node scripts/probe-pipeline.mjs receipt.jpg
+```
+
+Both are local developer tools only — nothing in `scripts/` is deployed.
 
 ## Deploy to Telegram Serverless
 

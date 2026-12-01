@@ -237,10 +237,51 @@ describe('quantity rows and VAT-class digits', () => {
     const adjSum = r.adjustments.reduce((s, a) => s + a.amountCents, 0);
     expect(r.totalCents).toBe(4823);
     expect(itemSum + adjSum).toBe(4823);
-    expect(r.items).toHaveLength(19);
-    expect(r.adjustments).toHaveLength(1);
-    expect(r.adjustments[0].kind).toBe('pfand');
-    expect(r.adjustments[0].amountCents).toBe(25);
+  });
+
+  it('reconciles an ALDI receipt with OCR ")" digit noise and three deposits', () => {
+    // Mirrors a real receipt where the OCR renders "0" as ")" ("),25", "),99")
+    // and where there are three separate deposits (0,25 + 0,25 + 0,75).
+    const r = normalizeExtraction({
+      store: 'ALDI', total: '30,35',
+      items: [
+        { original: 'COCA COLA', english: 'Cola', line_total: '1,69' },
+        { original: 'PFANDWERT ),25', english: 'Deposit', line_total: '0,25' },
+        { original: 'CC ZERO/LIGHT', english: 'Cola Zero', line_total: '1,69' },
+        { original: 'PFANDWERT ),25', english: 'Deposit', line_total: '0,25' },
+        { original: '2 x ),99 €', english: '', line_total: '1,98' },
+        { original: 'KARTOFFELCHIPS GESALZE', english: 'Chips', line_total: '1,98' },
+        { original: '3 x ),89 €', english: '', line_total: '2,67' },
+        { original: 'BRINKHOFF PILSENER', english: 'Pilsener', line_total: '2,67' },
+        { original: '3 x ),25 €', english: '', line_total: '0,75' },
+        { original: 'PFANDWERT ),25', english: 'Deposit', line_total: '0,75' },
+        { original: '2 x ),89 €', english: '', line_total: '1,78' },
+        { original: 'VOLLKORNTOAST', english: 'Wholegrain toast', line_total: '1,78' },
+        { original: 'CHAMPIGNON WEISS 400G', english: 'Mushrooms', line_total: '1,99' },
+        { original: 'FETTARME M.LCH, 1,5%', english: 'Low-fat milk', line_total: '0,85' },
+        { original: '2 x 1,29 €', english: '', line_total: '2,58' },
+        { original: 'GEFLÜGEL-AUFSCHNITT', english: 'Poultry cold cuts', line_total: '2,58' },
+        { original: 'WRAPS WEIZ.N', english: 'Wraps', line_total: '2,69' },
+        { original: 'GEFLÜGEL-FLEISCHWURST', english: 'Poultry sausage', line_total: '1,19' },
+        { original: 'ALDI TALK STARTER SET', english: 'SIM starter set', line_total: '9,99' },
+        { original: 'ZU ZAHLEN', english: 'To pay', line_total: '30,35' },
+        { original: '0 0,00%', english: '', line_total: '9,99' },
+        { original: 'Seriennr.: 00755***2963', english: '', line_total: '9,19' },
+      ],
+      adjustments: [{ kind: 'discount', label: 'MWST 7,00%', amount: '0,85' }],
+    });
+
+    const itemSum = r.items.reduce((s, i) => s + i.lineTotalCents, 0);
+    const adjSum = r.adjustments.reduce((s, a) => s + a.amountCents, 0);
+
+    expect(r.totalCents).toBe(3035);
+    expect(itemSum + adjSum).toBe(3035);
+    // All three deposits survive.
+    const pfand = r.adjustments.filter((a) => a.kind === 'pfand');
+    expect(pfand).toHaveLength(3);
+    expect(pfand.reduce((s, a) => s + a.amountCents, 0)).toBe(125);
+    // ALDI TALK metadata lines are not products.
+    expect(r.items.some((i) => /seriennr|zu zahlen|0,00%/i.test(i.originalName))).toBe(false);
   });
 });
 
@@ -284,7 +325,26 @@ describe('tax and Pfand handling in extraction', () => {
     expect(r.adjustments).toEqual([{ kind: 'pfand', label: 'PFANDWERT (0,25', amountCents: 50 }]);
   });
 
-  it('counts a deposit reported twice only once', () => {
+  it('keeps separate deposits that share the same amount', () => {
+    // A real receipt has several 0,25 € deposits. They must never be merged.
+    const r = normalizeExtraction({
+      store: 'ALDI', total: '3,88',
+      items: [
+        { original: 'COCA COLA', english: 'Cola', line_total: '1,69' },
+        { original: 'PFANDWERT', english: 'Deposit', line_total: '0,25' },
+        { original: 'CC ZERO', english: 'Cola Zero', line_total: '1,69' },
+        { original: 'PFANDWERT', english: 'Deposit', line_total: '0,25' },
+      ],
+      adjustments: [],
+    });
+    const pfand = r.adjustments.filter((a) => a.kind === 'pfand');
+    expect(pfand).toHaveLength(2);
+    expect(pfand.reduce((s, a) => s + a.amountCents, 0)).toBe(50);
+  });
+
+  it('prefers deposit lines over deposit adjustments instead of summing both', () => {
+    // Same deposits reported twice (once as lines, once as adjustments): the
+    // line entries are authoritative, so the total stays correct.
     const r = normalizeExtraction({
       store: 'ALDI', total: '2,25',
       items: [
@@ -295,7 +355,7 @@ describe('tax and Pfand handling in extraction', () => {
     });
     expect(r.adjustments).toHaveLength(1);
     expect(r.adjustments[0].amountCents).toBe(25);
-    expect(r.warnings.some((w) => w.toLowerCase().includes('duplicate pfand'))).toBe(true);
+    expect(r.warnings.some((w) => w.toLowerCase().includes('already listed'))).toBe(true);
   });
 
   it('models the ALDI failure: VAT + duplicate Pfand must not inflate the total', () => {

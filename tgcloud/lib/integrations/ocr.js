@@ -22,7 +22,8 @@ import { completeChat as groqChat } from './providers/groq.js';
 import { completeChat as academicChat } from './providers/academiccloud.js';
 import { buildTranscribeMessages, buildParseMessages, buildExtractionMessages } from './prompt.js';
 import { parseModelOutput } from '../receipts/parse.js';
-import { normalizeExtraction } from '../receipts/validate.js';
+import { normalizeExtraction, trimRedundantDeposit } from '../receipts/validate.js';
+import { parseTranscriptionLines } from '../receipts/transcribe.js';
 import { discrepancyCents } from '../receipts/reconcile.js';
 
 const CHAT = {
@@ -57,7 +58,52 @@ async function transcribe(chat, settings, imageBase64, mimeType) {
 }
 
 /**
- * Stage 2 — parse the transcription into structured data.
+ * Stage 2a — deterministic parse of the transcription.
+ *
+ * Every amount on a receipt appears exactly once in the transcription, so we read
+ * them out ourselves and pair names positionally. This is immune to the
+ * name/amount row-shift that models make on ALDI-style receipts.
+ */
+function deterministicResult(transcription) {
+  const parsed = parseTranscriptionLines(transcription);
+  if (!parsed.printedTotalCents || parsed.items.length === 0) return null;
+
+  const itemLines = parsed.items.map((i) => ({
+    originalName: i.originalName,
+    englishName: '',
+    quantity: i.quantity ?? null,
+    unit: '',
+    unitPriceCents: i.unitPriceCents ?? null,
+    lineTotalCents: i.lineTotalCents,
+    category: i.category,
+    confidence: 0.8,
+    isUncertain: false,
+  }));
+
+  let adjustments = parsed.adjustments;
+  const trimmed = trimRedundantDeposit(itemLines, adjustments, parsed.printedTotalCents);
+  if (trimmed.removed) {
+    adjustments = trimmed.adjustments;
+    parsed.warnings.push(
+      `Removed a deposit counted twice (${trimmed.removed.amountCents} cents) so the receipt matches its printed total.`,
+    );
+  }
+
+  return {
+    ok: true,
+    store: parsed.store || '',
+    date: parsed.date || '',
+    currency: 'EUR',
+    totalCents: parsed.printedTotalCents,
+    items: itemLines,
+    adjustments,
+    warnings: parsed.warnings,
+  };
+}
+
+/**
+ * Stage 2b — model parse of the transcription (fallback, and source of the store
+ * name, date and English translations).
  */
 async function parseTranscription(chat, settings, transcription, extra) {
   const raw = await chat(fetch, settings, {
@@ -108,13 +154,45 @@ export async function extractReceipt(settings, imageBytes, mimeType) {
     return { ...result, transcription: '' };
   }
 
-  let best = await parseTranscription(chat, settings, transcription);
-  if (!best.ok) {
-    throw new Error(best.errors?.[0] || 'Receipt extraction failed.');
+  // Prefer the deterministic parse: it cannot shift a name onto the wrong amount.
+  const deterministic = deterministicResult(transcription);
+
+  let best = null;
+  if (deterministic && discrepancyCents(deterministic.totalCents, deterministic.items, deterministic.adjustments) === 0) {
+    best = deterministic;
   }
 
-  // Repair pass: a non-zero discrepancy means a line was misread. Ask again with
-  // the exact numbers; keep whichever attempt is closest to the printed total.
+  // Model parse: also supplies the store name, the date and English translations,
+  // and is the fallback when the deterministic parse does not reconcile.
+  let model = null;
+  try {
+    model = await parseTranscription(chat, settings, transcription);
+  } catch (err) {
+    console.warn('model parse failed', err && err.message ? err.message : err);
+  }
+
+  if (!best) {
+    if (model && model.ok) best = model;
+    else if (deterministic) best = deterministic;
+    else throw new Error((model && model.errors?.[0]) || 'Receipt extraction failed.');
+  }
+
+  // If the deterministic parse reconciled, borrow the interesting metadata from
+  // the model result (store, date, translations) without touching the money.
+  if (best === deterministic && model && model.ok) {
+    best.store = model.store || '';
+    best.date = model.date || '';
+    const translations = new Map(
+      model.items.map((i) => [i.originalName.trim().toLowerCase(), i.englishName]),
+    );
+    for (const it of best.items) {
+      const en = translations.get(it.originalName.trim().toLowerCase());
+      if (en) it.englishName = en;
+    }
+  }
+
+  // Repair pass: a non-zero discrepancy means a line was misread. Ask the model
+  // again with the exact numbers; keep whichever attempt is closest.
   const diff = signedDiscrepancy(best);
   if (diff !== 0) {
     const hint = [
@@ -122,7 +200,7 @@ export async function extractReceipt(settings, imageBytes, mimeType) {
       `Your previous attempt added up to ${fmt(best.totalCents - diff)} (off by ${fmt(diff)}).`,
       'Re-check every product row: copy each printed line total verbatim, do not multiply quantities,',
       'do not treat the trailing VAT-class digit as a quantity, do not add quantity lines as separate items,',
-      'and include the Pfand exactly once.',
+      'and keep every Pfand line exactly once (equal amounts are separate deposits).',
     ].join(' ');
     try {
       const second = await parseTranscription(chat, settings, transcription, hint);

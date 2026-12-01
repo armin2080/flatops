@@ -1,0 +1,79 @@
+import { describe, it, expect } from 'vitest';
+import { parseTranscriptionLines } from '../../tgcloud/lib/receipts/transcribe.js';
+
+// A faithful transcription of an ALDI receipt: the count row sits ABOVE the
+// product name, and the OCR renders "0" as ")".
+const ALDI_TEXT = `ALDI
+Luise Glück 30, 44225 Dortmund
+COCA COLA                         1,69 € 2
+PFANDWERT ),25                    0,25 € 2
+CC ZERO/LIGHT/KOFF.FRE            1,69 € 2
+PFANDWERT ),25                    0,25 € 2
+2 x ),99 €                        1,98 € 1
+KARTOFFELCHIPS GESALZE
+3 x ),89 €                        2,67 € 2
+BRINKHOFF PILSENER
+3 x ),25 €                        0,75 € 2
+PFANDWERT ),25
+2 x ),89 €                        1,78 € 1
+VOLLKORNTOAST
+ZU ZAHLEN                        11,06 €
+MWST NETTO MWST-BETRAG BRUTTO
+1 7,00% 10,34 0,72 11,06`;
+
+describe('parseTranscriptionLines', () => {
+  it('reads the printed total', () => {
+    expect(parseTranscriptionLines(ALDI_TEXT).printedTotalCents).toBe(1106);
+  });
+
+  it('pairs a count row with the product name below it', () => {
+    const r = parseTranscriptionLines(ALDI_TEXT);
+    const chips = r.items.find((i) => i.originalName === 'KARTOFFELCHIPS GESALZE');
+    expect(chips).toBeTruthy();
+    expect(chips.lineTotalCents).toBe(198);
+    expect(chips.quantity).toBe(2);
+  });
+
+  it('takes each amount from the text instead of recomputing it', () => {
+    const r = parseTranscriptionLines(ALDI_TEXT);
+    const brinkhoff = r.items.find((i) => i.originalName === 'BRINKHOFF PILSENER');
+    expect(brinkhoff.lineTotalCents).toBe(267);
+    // 3 x 0,89 = 2,67, and the printed amount agrees.
+    expect(brinkhoff.quantity).toBe(3);
+    expect(brinkhoff.unitPriceCents).toBe(89);
+  });
+
+  it('keeps every deposit, including equal amounts', () => {
+    const r = parseTranscriptionLines(ALDI_TEXT);
+    const pfand = r.adjustments.filter((a) => a.kind === 'pfand');
+    expect(pfand).toHaveLength(3);
+    expect(pfand.map((a) => a.amountCents).sort()).toEqual([25, 25, 75]);
+  });
+
+  it('never turns a count row, VAT row or payment row into a product', () => {
+    const r = parseTranscriptionLines(ALDI_TEXT);
+    for (const item of r.items) {
+      expect(item.originalName).not.toMatch(/^\d+\s*x/i);
+      expect(item.originalName).not.toMatch(/mwst|netto|brutto|zu zahlen/i);
+    }
+  });
+
+  it('produces lines that sum to the printed total', () => {
+    const r = parseTranscriptionLines(ALDI_TEXT);
+    const sum = r.items.reduce((s, i) => s + i.lineTotalCents, 0)
+      + r.adjustments.reduce((s, a) => s + a.amountCents, 0);
+    expect(sum).toBe(r.printedTotalCents);
+  });
+
+  it('repairs OCR digit noise in amounts', () => {
+    const r = parseTranscriptionLines('KARTOFFELCHIPS GESALZE   1,)9 € 1\nZU ZAHLEN  1,)9 €');
+    expect(r.printedTotalCents).toBe(109);
+    expect(r.items[0].lineTotalCents).toBe(109);
+  });
+
+  it('returns nothing usable for text without amounts', () => {
+    const r = parseTranscriptionLines('ALDI\nVielen Dank für Ihren Einkauf');
+    expect(r.items).toHaveLength(0);
+    expect(r.printedTotalCents).toBeNull();
+  });
+});
