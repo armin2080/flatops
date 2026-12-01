@@ -280,7 +280,7 @@ export function inferAdjustmentKind(kind, label, amountCents) {
 // Informational lines printed on a receipt: VAT breakdown, totals, payment
 // details, and product sub-descriptions. These are NEVER products and NEVER
 // discounts — counting them is what makes a receipt fail to reconcile.
-const NON_CHARGE_RE = /^\s*(mwst|mehrwertsteuer|ust\.?|umsatzsteuer|vat|tax|steuer|netto|brutto|summe|gesamt(betrag)?|zwischensumme|zu\s*zahlen|gegeben|r(ü|ue)ckgeld|wechselgeld|bar(betrag)?|ec[-\s]?karte|karten[a-zäöüß]*|kontaktlos|girocard|visa|mastercard|zahlung|trinkgeld|treuepunkte?|punktestand|sie\s*sparen|ersparnis|rabatt\s*gesamtzahl|betrag|seriennr|serien-?nr|deine\s*sim|sim-?nummer|information\s*zur|aktivierung|kund(?:en)?beleg|terminal|genehmigungs|datum|uhrzeit|pan\b|emv|vu-?nr|ta-?nr|beleg\s*aufbewahren)/i;
+const NON_CHARGE_RE = /^\s*(mwst|mehrwertsteuer|ust\.?|umsatzsteuer|vat|tax|steuer|netto|brutto|summe|gesamt(betrag)?|zwischensumme|zu\s*zahlen|gegeben|r(ü|ue)ckgeld|wechselgeld|bar(betrag)?|ec[-\s]?karte|karten[a-zäöüß]*|kontaktlos|girocard|visa|mastercard|zahlung|trinkgeld|treuepunkte?|punktestand|sie\s*sparen|ersparnis|rabatt\s*gesamtzahl|betrag|serien|deine\s*sim|sim-?nummer|information(en)?\s*(zur|zu)|aktivierung|starter-?se|kund(?:en)?beleg|terminal|genehmigungs|datum|uhrzeit|pan\b|emv|vu-?nr|ta-?nr|beleg\s*aufbewahren|karte\b|k-u-n-d|bitte\s*beleg|se\s*&\s*co|ist\.?\s*id|ust\.?\s*id)/i;
 
 // Deposit lines. They are real money (deposit paid on bottles you bought, or
 // refunded when you return them) — but must be counted exactly ONCE.

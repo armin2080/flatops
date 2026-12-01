@@ -224,3 +224,73 @@ ZU ZAHLEN                         1,98 €`);
     expect(r.warnings).toHaveLength(0);
   });
 });
+
+// The transcription from a re-scan of the ALDI receipt. Note two things the model
+// did wrong: it repeated the price on several name rows, and it emitted a count
+// row worth 2,58 whose unit price it misread as 0,29.
+const RESCAN_TEXT = `ALDI
+Luise-glück 30, 44225 Dortmund
+COCA COLA                         1,69 € 2
+PFANDWERT ,25                     0,25 € 2
+CC ZERO/LI HT/KOFF,FRE            1,69 € 2
+PFANDWERT ,25                     0,25 € 2
+2 x ,99 €                         1,98 € 1
+KARTOFFELCHIPS GESALZE            1,98 € 2
+3 x ,89 €                         2,67 € 2
+BRINKHOFF PILSENER                2,67 € 2
+3 x ,25 €                         0,75 € 2
+PFANDWERT ,25                     0,25 € 2
+2 x ,89 €                         1,78 € 1
+VOLLKORNTOAST                     1,78 € 1
+CHAMPIGNON WEISS 400G             0,85 € 1
+FETTARME MILCH, 1,5%              0,85 € 1
+2 x ,29 €                         2,58 € 1
+GEFLÜGEL-AIFSCHNITT -Q            1,19 € 1
+WRAPS WEIZEN                      2,69 € 1
+GEFLÜGEL-F EISCHWURST-            9,99 € 0
+ALDI TALK STARTER SET
+Serienr.: 00755***2963
+Betrag: 9,19 €
+Deine SIM-NUMMER: 0075 5874 2968
+Information zur Aktivierung im
+Starter-Se.
+ZU ZAHLEN                         30,35 €`;
+
+describe('parseTranscriptionLines — re-scan of the ALDI receipt', () => {
+  it('never double-counts a price repeated on the name row', () => {
+    const r = parseTranscriptionLines(RESCAN_TEXT);
+    // KARTOFFELCHIPS carries 1,98 on its own row *and* a "2 x ,99 -> 1,98" row.
+    const chips = r.items.filter((i) => i.originalName === 'KARTOFFELCHIPS GESALZE');
+    expect(chips).toHaveLength(1);
+    expect(chips[0].lineTotalCents).toBe(198);
+  });
+
+  it('keeps all three deposits', () => {
+    const r = parseTranscriptionLines(RESCAN_TEXT);
+    const pfand = r.adjustments.filter((a) => a.kind === 'pfand');
+    expect(pfand.map((a) => a.amountCents).sort()).toEqual([25, 25, 75]);
+  });
+
+  it('labels an unmatched amount with the amount, not a misread unit price', () => {
+    const r = parseTranscriptionLines(RESCAN_TEXT);
+    const orphan = r.items.find((i) => /unmatched/i.test(i.originalName));
+    expect(orphan).toBeTruthy();
+    expect(orphan.lineTotalCents).toBe(258);
+    // Must not claim "2 x 0.29" — that contradicts the 2,58 actually added.
+    expect(orphan.originalName).not.toMatch(/0\.29/);
+    expect(orphan.originalName).toMatch(/2\.58/);
+  });
+
+  it('never treats ALDI TALK metadata as a product', () => {
+    const r = parseTranscriptionLines(RESCAN_TEXT);
+    for (const item of r.items) {
+      expect(item.originalName).not.toMatch(/serienr|betrag|sim-?nummer|aktivierung|starter-se/i);
+    }
+  });
+
+  it('does not warn about the store header or the small print', () => {
+    const r = parseTranscriptionLines(RESCAN_TEXT);
+    const noise = r.warnings.filter((w) => /serienr|betrag|starter-se|ald. se|ist\. id|beleg/i.test(w));
+    expect(noise).toHaveLength(0);
+  });
+});

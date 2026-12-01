@@ -249,13 +249,17 @@ export function parseTranscriptionLines(text) {
 
 /**
  * A readable placeholder for a printed amount that could not be paired with a
- * product name, e.g. "2 x 0,89 €" -> "Unmatched line (2 x 0,89 €)".
+ * product name.
+ *
+ * The label must show the amount that is actually being added. Naming it after
+ * qty × unit price produces a self-contradictory label when the transcription
+ * misread one of them (e.g. a line worth 2,58 labelled "2 x 0.29"), which makes
+ * the receipt impossible to reason about.
  */
 function describeCountRow(countRow) {
-  const qty = countRow.quantity;
-  const unit = countRow.unitPriceCents;
-  if (Number.isFinite(qty) && unit != null) {
-    return `Unmatched line (${qty} x ${(unit / 100).toFixed(2)})`;
+  const cents = countRow.totalCents;
+  if (Number.isFinite(cents) && cents > 0) {
+    return `Unmatched line (${(cents / 100).toFixed(2)})`;
   }
   return 'Unmatched line';
 }
