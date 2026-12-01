@@ -257,6 +257,13 @@ export default function ReviewReceipt({ receiptId, onHome }: Props) {
         </button>
       </div>
 
+      {view.receipt.status === 'cancelled' && (
+        <div className="banner banner--warn">
+          This receipt was cancelled, so it is not counted in the balance. Saving or
+          confirming it will bring it back.
+        </div>
+      )}
+
       {view.receipt.extractionStale && (
         <div className="banner banner--stale">
           <strong>⚠️ This reading is out of date.</strong>

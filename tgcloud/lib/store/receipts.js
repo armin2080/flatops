@@ -148,8 +148,11 @@ export async function loadReceiptView(receiptId) {
       // shown may differ from what the current code would read. The Mini App
       // surfaces this so a stale extraction is never mistaken for a new bug.
       extractionVersion: receipt.extractionVersion ?? null,
+      // Only a confirmed receipt is locked; every other status can be re-read,
+      // so a cancelled or failed receipt must also advertise that its rows are
+      // outdated rather than quietly presenting them.
       extractionStale:
-        receipt.status === STATUS.AWAITING_REVIEW && isStaleExtraction(receipt.extractionVersion),
+        receipt.status !== STATUS.CONFIRMED && isStaleExtraction(receipt.extractionVersion),
       latestExtractionVersion: EXTRACTION_VERSION,
     },
     items: itemsView,
